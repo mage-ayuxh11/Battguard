@@ -1,0 +1,191 @@
+#Requires -RunAsAdministrator
+$ErrorActionPreference = "Stop"
+
+Write-Host "Installing BattGuard for Windows..." -ForegroundColor Cyan
+
+$InstallDir = "$env:ProgramData\BattGuard"
+New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+
+# 1. Editable list of game process names for mid-game unplug alerts
+$DefaultGames = @(
+    "cs2"
+    "VALORANT-Win64-Shipping"
+    "GenshinImpact"
+    "Client-Win64-Shipping"
+    "GTA5"
+    "Cyberpunk2077"
+    "eldenring"
+    "r5apex"
+    "FortniteClient-Win64-Shipping"
+    "Minecraft.Windows"
+    "javaw"
+)
+if (-not (Test-Path "$InstallDir\games.txt")) {
+    Set-Content -Path "$InstallDir\games.txt" -Value $DefaultGames
+}
+
+# 2. Native Windows Toast notification helper
+$NotifyHelper = @'
+function Show-BattGuardToast {
+    param([string]$Title, [string]$Message)
+    try {
+        [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+        [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+        $SafeTitle = [System.Security.SecurityElement]::Escape($Title)
+        $SafeMsg   = [System.Security.SecurityElement]::Escape($Message)
+        $XmlStr = "<toast><visual><binding template='ToastGeneric'><text>$SafeTitle</text><text>$SafeMsg</text></binding></visual></toast>"
+        $Xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+        $Xml.LoadXml($XmlStr)
+        $Toast = [Windows.UI.Notifications.ToastNotification]::new($Xml)
+        $AppId = "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe"
+        [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($AppId).Show($Toast)
+    } catch {
+        Add-Type -AssemblyName PresentationFramework -ErrorAction SilentlyContinue
+        [System.Windows.MessageBox]::Show($Message, $Title, "OK", "Warning") | Out-Null
+    }
+}
+'@
+Set-Content -Path "$InstallDir\notify.ps1" -Value $NotifyHelper
+
+# 3. AC check script used by battguard-run.cmd
+$CheckAcScript = @'
+. "$env:ProgramData\BattGuard\notify.ps1"
+$Battery = Get-CimInstance -ClassName Win32_Battery -ErrorAction SilentlyContinue
+if (-not $Battery) { exit 0 }
+
+# BatteryStatus 1 = Discharging (On Battery)
+if ($Battery.BatteryStatus -eq 1) {
+    Show-BattGuardToast -Title "BattGuard: Launch Blocked" -Message "Charger is UNPLUGGED! Plug in your adapter before gaming, or use 'battguard-run --force <cmd>'."
+    exit 1
+}
+exit 0
+'@
+Set-Content -Path "$InstallDir\check-ac.ps1" -Value $CheckAcScript
+
+# 4. Game-on-Battery wrapper (battguard-run.cmd)
+$RunWrapper = @'
+@echo off
+setlocal EnableDelayedExpansion
+if /i "%~1"=="--force" (
+    set "ARGS="
+    shift
+    :loop
+    if "%~1"=="" goto :run_forced
+    set "ARGS=!ARGS! %1"
+    shift
+    goto :loop
+    :run_forced
+    call %ARGS%
+    exit /b %ERRORLEVEL%
+)
+powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "%ProgramData%\BattGuard\check-ac.ps1"
+if errorlevel 1 exit /b 1
+%*
+exit /b %ERRORLEVEL%
+'@
+Set-Content -Path "$InstallDir\battguard-run.cmd" -Value $RunWrapper -Encoding Ascii
+
+# 5. Status CLI (battguard.cmd + status.ps1)
+$StatusScript = @'
+$Battery = Get-CimInstance -ClassName Win32_Battery -ErrorAction SilentlyContinue
+if (-not $Battery) {
+    Write-Host "No battery detected on this system."
+    exit 0
+}
+$StatusMap = @{ 1 = "Discharging"; 2 = "AC Connected"; 3 = "Fully Charged"; 6 = "Charging" }
+$StatusText = if ($StatusMap.ContainsKey([int]$Battery.BatteryStatus)) { $StatusMap[[int]$Battery.BatteryStatus] } else { "Status $($Battery.BatteryStatus)" }
+
+$Health = "N/A"
+$StaticData = Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData -ErrorAction SilentlyContinue
+$FullData   = Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity -ErrorAction SilentlyContinue
+if ($StaticData -and $FullData -and $StaticData.DesignedCapacity -gt 0) {
+    $Pct = [math]::Round(($FullData.FullChargedCapacity / $StaticData.DesignedCapacity) * 100, 1)
+    $Health = "$Pct%"
+}
+
+$Vendor = (Get-CimInstance Win32_ComputerSystem).Manufacturer
+Write-Host "=== BattGuard Battery Report ===" -ForegroundColor Cyan
+Write-Host "Power Status:   $StatusText"
+Write-Host "Current Charge: $($Battery.EstimatedChargeRemaining)%"
+Write-Host "Battery Health: $Health"
+Write-Host "Vendor:         $Vendor"
+'@
+Set-Content -Path "$InstallDir\status.ps1" -Value $StatusScript
+
+$CliCmd = @'
+@echo off
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%ProgramData%\BattGuard\status.ps1"
+'@
+Set-Content -Path "$InstallDir\battguard.cmd" -Value $CliCmd -Encoding Ascii
+
+# 6. Event-triggered unplug handler (Kernel-Power Event ID 105)
+$EventScript = @'
+. "$env:ProgramData\BattGuard\notify.ps1"
+$Battery = Get-CimInstance -ClassName Win32_Battery -ErrorAction SilentlyContinue
+if (-not $Battery) { exit 0 }
+
+if ($Battery.BatteryStatus -eq 1) {
+    $GameNames = Get-Content "$env:ProgramData\BattGuard\games.txt" -ErrorAction SilentlyContinue | Where-Object { $_.Trim() -ne "" }
+    $RunningGames = Get-Process -Name $GameNames -ErrorAction SilentlyContinue
+    if ($RunningGames) {
+        Show-BattGuardToast -Title "BattGuard: Charger Unplugged While Gaming!" -Message "Plug in your charger immediately to prevent battery voltage sag and heat wear."
+    } else {
+        Show-BattGuardToast -Title "BattGuard: On Battery Power" -Message "Battery protections active (CPU boost disabled & capped at 80%)."
+    }
+}
+'@
+Set-Content -Path "$InstallDir\battguard-event.ps1" -Value $EventScript
+
+# 7. Apply zero-overhead battery protections to the active Windows power scheme (works on Modern Standby too)
+Write-Host "Applying zero-overhead battery power optimizations..." -ForegroundColor Cyan
+# Cap max CPU state on battery to 80%
+powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX 80 | Out-Null
+# Disable CPU Turbo Boost on battery (0 = Disabled)
+powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR be337238-0d82-4146-a960-4f3749d470c7 0 | Out-Null
+# Prevent deep discharge: Low battery at 20%, Critical battery at 10%
+powercfg /setdcvalueindex SCHEME_CURRENT SUB_BATTERY BATLEVELLOW 20 | Out-Null
+powercfg /setdcvalueindex SCHEME_CURRENT SUB_BATTERY BATLEVELCRIT 10 | Out-Null
+# Disable network connectivity in Modern Standby on battery (prevents backpack overheating)
+powercfg /setdcvalueindex SCHEME_CURRENT SUB_NONE F15576E8-98B7-4186-B944-EAFA664402D9 0 2>$null | Out-Null
+powercfg /setactive SCHEME_CURRENT | Out-Null
+
+# 8. Add BattGuard to System PATH so 'battguard' and 'battguard-run' work everywhere
+$CurrentPath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+if ($CurrentPath -notlike "*$InstallDir*") {
+    [Environment]::SetEnvironmentVariable("Path", "$CurrentPath;$InstallDir", "Machine")
+    $env:Path += ";$InstallDir"
+}
+
+# 9. Register event-driven Scheduled Task (ONLY fires on AC/DC switch - Event ID 105)
+$InteractiveUser = (Get-CimInstance Win32_ComputerSystem).UserName
+if (-not $InteractiveUser) {
+    $InteractiveUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+}
+
+$Action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$InstallDir\battguard-event.ps1`""
+$Principal = New-ScheduledTaskPrincipal -UserId $InteractiveUser -LogonType Interactive -RunLevel Limited
+$Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 1)
+
+$CIMTriggerClass = Get-CimClass -ClassName MSFT_TaskEventTrigger -Namespace Root/Microsoft/Windows/TaskScheduler
+$EventTrigger = New-CimInstance -CimClass $CIMTriggerClass -ClientOnly
+$EventTrigger.Subscription = "<QueryList><Query Id='0' Path='System'><Select Path='System'>*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=105]]</Select></Query></QueryList>"
+$EventTrigger.Enabled = $true
+
+Register-ScheduledTask -TaskName "BattGuardPowerWatcher" -Action $Action -Principal $Principal -Trigger $EventTrigger -Settings $Settings -Force | Out-Null
+
+# 10. Vendor-specific 80% charge cap guidance (Windows has no universal OS charge-limit API)
+$Vendor = (Get-CimInstance Win32_ComputerSystem).Manufacturer
+Write-Host ""
+Write-Host "BattGuard installed successfully!" -ForegroundColor Green
+Write-Host "Tip for 80% Charge Limit on $Vendor:" -ForegroundColor Yellow
+switch -Wildcard ($Vendor) {
+    "*Lenovo*" { Write-Host "  Enable 'Conservation Mode' in Lenovo Vantage." }
+    "*ASUS*"   { Write-Host "  Enable 'Battery Health Charging (80%)' in MyASUS or G-Helper." }
+    "*Dell*"   { Write-Host "  Set 'Primarily AC Use' or Custom 80% in Dell Power Manager / BIOS." }
+    "*MSI*"    { Write-Host "  Enable 'Balanced (80%)' in MSI Center -> Battery Master." }
+    "*HP*"     { Write-Host "  Enable 'Adaptive Battery Optimizer' in BIOS (F10 at boot)." }
+    "*Acer*"   { Write-Host "  Enable 'Battery Charge Limit (80%)' in Acer Care Center." }
+    default    { Write-Host "  Check your laptop BIOS or manufacturer app for an 80% Charge Limit option." }
+}
+Write-Host ""
+Write-Host "Restart any open terminals or Steam so 'battguard-run' is recognized." -ForegroundColor Cyan
