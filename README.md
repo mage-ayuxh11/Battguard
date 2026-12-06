@@ -15,12 +15,12 @@
 
 ### Linux (CachyOS, Arch, Ubuntu, Debian, Fedora, Mint)
 ```bash
-curl -fsSL https://raw.githubusercontent.com/mage-ayuxh11/battguard/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/mage-ayuxh11/Battguard/main/install.sh | sudo bash
 ```
 
 ### Windows 10 & 11 (Run PowerShell as Administrator)
 ```powershell
-irm https://raw.githubusercontent.com/mage-ayuxh11/battguard/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/mage-ayuxh11/Battguard/main/install.ps1 | iex
 ```
 
 ---
@@ -58,12 +58,12 @@ On Windows, you can add or edit monitored game process names anytime in:
 
 ### Linux
 ```bash
-curl -fsSL https://raw.githubusercontent.com/mage-ayuxh11/battguard/main/uninstall.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/mage-ayuxh11/Battguard/main/uninstall.sh | sudo bash
 ```
 
 ### Windows (Run PowerShell as Administrator)
 ```powershell
-irm https://raw.githubusercontent.com/mage-ayuxh11/battguard/main/uninstall.ps1 | iex
+irm https://raw.githubusercontent.com/mage-ayuxh11/Battguard/main/uninstall.ps1 | iex
 ```
 
 ---
