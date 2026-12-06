@@ -222,6 +222,7 @@ if [ "$NEW_STATE" = "$PREV_STATE" ]; then
     exit 0
 fi
 echo "$NEW_STATE" > "$STATE_FILE"
+sleep 1
 
 # Wayland & X11 safe desktop notifications
 send_alert() {
@@ -245,17 +246,17 @@ if [ "$NEW_STATE" = "battery" ]; then
     /usr/local/bin/battguard set-boost off >/dev/null 2>&1 || true
     send_alert "critical" "battery-caution" "Charger Disconnected" "Power Saver enabled and CPU boost paused. Plug in before gaming."
 else
-    command -v powerprofilesctl >/dev/null 2>&1 && powerprofilesctl set balanced >/dev/null 2>&1 || true
+    command -v powerprofilesctl >/dev/null 2>&1 && { powerprofilesctl set performance || powerprofilesctl set balanced; } >/dev/null 2>&1 || true
     /usr/local/bin/battguard set-boost on >/dev/null 2>&1 || true
     /usr/local/bin/battguard apply-limit 85 >/dev/null 2>&1 || true
-    send_alert "normal" "battery-good-charging" "Charger Connected" "Balanced profile and CPU boost restored."
+    send_alert "normal" "battery-good-charging" "Charger Connected" "Performance profile and CPU boost restored."
 fi
 EOF
 chmod +x /usr/local/bin/battguard-event
 
 # 4. Kernel udev Rule (Triggers only on AC/USB power online changes)
 cat << 'EOF' > /etc/udev/rules.d/99-battguard.rules
-SUBSYSTEM=="power_supply", ACTION=="change", ENV{POWER_SUPPLY_ONLINE}=="0|1", RUN+="/usr/local/bin/battguard-event"
+SUBSYSTEM=="power_supply", ACTION=="change", ENV{POWER_SUPPLY_ONLINE}=="0|1", RUN+="/usr/bin/systemd-run --no-block /usr/local/bin/battguard-event"
 EOF
 
 # 5. Persist 85% charge limit across reboots (for supported hardware)
