@@ -28,3 +28,8 @@ if (Test-Path $InstallDir) {
 }
 
 Write-Host "BattGuard has been completely removed and Windows power defaults restored." -ForegroundColor Green
+
+# Stop and remove BattGuard-Watch
+Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like "*watch-games.ps1*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Unregister-ScheduledTask -TaskName "BattGuard-Watch" -Confirm:$false -ErrorAction SilentlyContinue
+Remove-Item -Path "C:\ProgramData\BattGuard\watch-games.ps1" -Force -ErrorAction SilentlyContinue

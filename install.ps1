@@ -192,3 +192,163 @@ switch -Wildcard ($Vendor) {
 }
 Write-Host ""
 Write-Host "Restart any open terminals or Steam so 'battguard-run' is recognized." -ForegroundColor Cyan
+
+
+# --- BattGuard Automatic Battery-Only Game Watcher ---
+
+$BGDir = "C:\ProgramData\BattGuard"
+
+New-Item -ItemType Directory -Path $BGDir -Force | Out-Null
+
+if (-not (Test-Path "$BGDir\games.txt")) {
+
+    @("mGBA", "retroarch", "pcsx2", "rpcs3", "dolphin", "PPSSPPWindows64", "GenshinImpact", "Client-Win64-Shipping", "ZenlessZoneZero", "VALORANT-Win64-Shipping", "cs2", "dota2", "javaw") | Set-Content -Path "$BGDir\games.txt" -Encoding UTF8
+
+}
+
+$WatchScript = @'
+
+Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
+
+$createdNew = $false
+
+$mutex = New-Object System.Threading.Mutex($true, "Local\BattGuardWatch", [ref]$createdNew)
+
+if (-not $createdNew) { exit 0 }
+
+function Test-OnBattery {
+
+    return ([System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus -eq "Offline")
+
+}
+
+if (-not (Test-OnBattery)) { $mutex.ReleaseMutex(); exit 0 }
+
+$GamesFile = "C:\ProgramData\BattGuard\games.txt"
+
+$GameDirs = @("\steamapps\common\", "\Epic Games\", "\Riot Games\", "\GOG Galaxy\Games\", "\XboxGames\", "\Genshin Impact\", "\Wuthering Waves\")
+
+$Ignore = @("steam", "steamwebhelper", "epicgameslauncher", "crashreportclient", "zfgamebrowser", "hyp", "launcher", "eosoverlayrenderer-win64-shipping", "eosoverlayrenderer-win32-shipping", "unins000", "setup", "updater")
+
+$Allowed = New-Object System.Collections.Generic.HashSet[string]
+
+function Get-CustomGames {
+
+    $set = New-Object System.Collections.Generic.HashSet[string]
+
+    if (Test-Path $GamesFile) {
+
+        foreach ($line in Get-Content $GamesFile -ErrorAction SilentlyContinue) {
+
+            $t = $line.Trim().ToLower() -replace "\.exe$", ""
+
+            if ($t -and -not $t.StartsWith("#")) { [void]$set.Add($t) }
+
+        }
+
+    }
+
+    return $set
+
+}
+
+try {
+
+    while (Test-OnBattery) {
+
+        $custom = Get-CustomGames
+
+        $matches = @()
+
+        foreach ($proc in Get-Process -ErrorAction SilentlyContinue) {
+
+            $pname = $proc.ProcessName.ToLower()
+
+            if ($Ignore -contains $pname -or $Allowed.Contains($pname)) { continue }
+
+            $isGame = $custom.Contains($pname)
+
+            if (-not $isGame) {
+
+                try {
+
+                    $ppath = $proc.Path
+
+                    if ($ppath) {
+
+                        foreach ($d in $GameDirs) {
+
+                            if ($ppath.IndexOf($d, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { $isGame = $true; break }
+
+                        }
+
+                    }
+
+                } catch {}
+
+            }
+
+            if ($isGame) { $matches += $proc }
+
+        }
+
+        if ($matches.Count -gt 0) {
+
+            $target = $matches[0]
+
+            $msg = "AC Charger is UNPLUGGED! ($($target.ProcessName))`n`nPlug in your adapter first to protect your battery.`n`nClick YES to Play on Battery Anyway, or NO to Close the Game."
+
+            $choice = [System.Windows.Forms.MessageBox]::Show($msg, "BattGuard: Gaming on Battery", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning, [System.Windows.Forms.MessageBoxDefaultButton]::Button2, [System.Windows.Forms.MessageBoxOptions]::DefaultDesktopOnly)
+
+            if ($choice -eq [System.Windows.Forms.DialogResult]::Yes) {
+
+                foreach ($m in $matches) { [void]$Allowed.Add($m.ProcessName.ToLower()) }
+
+            } else {
+
+                foreach ($m in $matches) { Stop-Process -Id $m.Id -Force -ErrorAction SilentlyContinue }
+
+            }
+
+        }
+
+        Start-Sleep -Seconds 2
+
+    }
+
+} finally {
+
+    try { $mutex.ReleaseMutex() } catch {}
+
+    $mutex.Dispose()
+
+}
+
+'@
+
+Set-Content -Path "$BGDir\watch-games.ps1" -Value $WatchScript -Encoding UTF8
+
+$CurrentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+
+$WatchAction = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$BGDir\watch-games.ps1`""
+
+$CIMTriggerClass = Get-CimClass -ClassName MSFT_TaskEventTrigger -Namespace Root/Microsoft/Windows/TaskScheduler
+
+$PowerTrigger = New-CimInstance -CimClass $CIMTriggerClass -ClientOnly
+
+$PowerTrigger.Enabled = $true
+
+$PowerTrigger.Subscription = "<QueryList><Query Id='0' Path='System'><Select Path='System'>*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=105]]</Select></Query></QueryList>"
+
+$LogonTrigger = New-ScheduledTaskTrigger -AtLogOn -User $CurrentUser
+
+$WatchPrincipal = New-ScheduledTaskPrincipal -UserId $CurrentUser -LogonType Interactive -RunLevel Highest
+
+$WatchSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Days 365) -MultipleInstances IgnoreNew
+
+Register-ScheduledTask -TaskName "BattGuard-Watch" -Action $WatchAction -Trigger @($PowerTrigger, $LogonTrigger) -Principal $WatchPrincipal -Settings $WatchSettings -Force | Out-Null
+
+Start-ScheduledTask -TaskName "BattGuard-Watch" -ErrorAction SilentlyContinue
+
+Write-Host "BattGuard automatic battery-only game watcher enabled (0% overhead on AC)."
+
