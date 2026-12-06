@@ -163,8 +163,20 @@ if [ -z "$BAT_PATH" ] || [ "$FORCE" -eq 1 ]; then
 fi
 
 STATUS=$(cat "$BAT_PATH/status" 2>/dev/null || echo "Unknown")
-
+ON_BATT=0
 if [ "$STATUS" = "Discharging" ]; then
+    ON_BATT=1
+else
+    for ps in /sys/class/power_supply/*; do
+        [ -f "$ps/online" ] || continue
+        ptype=$(cat "$ps/type" 2>/dev/null || true)
+        if [ "$ptype" = "Mains" ] || [ "$ptype" = "USB" ] || [ "$ptype" = "USB_PD" ]; then
+            [ "$(cat "$ps/online" 2>/dev/null || echo 1)" = "0" ] && ON_BATT=1
+            break
+        fi
+    done
+fi
+if [ "$ON_BATT" -eq 1 ]; then
     MSG="AC Charger is UNPLUGGED! Plug in your power adapter first to prevent battery wear and voltage drops.
 
 Do you want to play on battery anyway?"
