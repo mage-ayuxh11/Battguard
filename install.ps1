@@ -55,8 +55,9 @@ if (-not $Battery) { exit 0 }
 
 # BatteryStatus 1 = Discharging (On Battery)
 if ($Battery.BatteryStatus -eq 1) {
-    Show-BattGuardToast -Title "BattGuard: Launch Blocked" -Message "Charger is UNPLUGGED! Plug in your adapter before gaming, or use 'battguard-run --force <cmd>'."
-    exit 1
+    Add-Type -AssemblyName PresentationFramework -ErrorAction SilentlyContinue
+    $Choice = [System.Windows.MessageBox]::Show("AC Charger is UNPLUGGED! Plug in your adapter first to protect your battery.`n`nDo you want to play on battery anyway?", "BattGuard: On Battery Power", "YesNo", "Warning", "No")
+    if ($Choice -ne "Yes") { exit 1 }
 }
 exit 0
 '@

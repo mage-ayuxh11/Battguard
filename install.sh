@@ -165,19 +165,27 @@ fi
 STATUS=$(cat "$BAT_PATH/status" 2>/dev/null || echo "Unknown")
 
 if [ "$STATUS" = "Discharging" ]; then
-    MSG="AC Charger is UNPLUGGED! Plug in your power adapter before launching games to prevent battery wear and voltage drops."
-    if command -v notify-send >/dev/null 2>&1; then
-        notify-send -u critical -i battery-caution "BattGuard: Launch Blocked" "$MSG" 2>/dev/null || true
-    fi
+    MSG="AC Charger is UNPLUGGED! Plug in your power adapter first to prevent battery wear and voltage drops.
+
+Do you want to play on battery anyway?"
+    ALLOW=0
     if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
         if command -v kdialog >/dev/null 2>&1; then
-            kdialog --error "$MSG" >/dev/null 2>&1 &
+            kdialog --title "BattGuard: On Battery" --warningyesno "$MSG" --yes-label "Play on Battery Anyway" --no-label "Cancel (Plug In)" >/dev/null 2>&1 && ALLOW=1
         elif command -v zenity >/dev/null 2>&1; then
-            zenity --error --title="BattGuard" --text="$MSG" >/dev/null 2>&1 &
+            zenity --question --title="BattGuard: On Battery" --text="$MSG" --ok-label="Play on Battery Anyway" --cancel-label="Cancel (Plug In)" --default-cancel >/dev/null 2>&1 && ALLOW=1
+        elif command -v notify-send >/dev/null 2>&1; then
+            notify-send -u critical -i battery-caution "BattGuard: Launch Blocked" "Charger unplugged! Use 'battguard-run --force <cmd>' to play on battery." 2>/dev/null || true
         fi
+    elif [ -t 0 ]; then
+        printf "[BattGuard] Charger unplugged. Play on battery anyway? [y/N]: " >&2
+        read -r ANS
+        case "$ANS" in [yY]|[yY][eE][sS]) ALLOW=1 ;; esac
     fi
-    echo "[BattGuard] Blocked launch while on battery. Use 'battguard-run --force <cmd>' to override." >&2
-    exit 1
+    if [ "$ALLOW" -eq 0 ]; then
+        echo "[BattGuard] Launch cancelled while on battery." >&2
+        exit 1
+    fi
 fi
 
 exec "$@"
