@@ -263,10 +263,12 @@ send_alert() {
 
 if [ "$NEW_STATE" = "battery" ]; then
     command -v powerprofilesctl >/dev/null 2>&1 && powerprofilesctl set power-saver >/dev/null 2>&1 || true
+    systemctl start --no-block battguard-watch.service 2>/dev/null || true
     /usr/local/bin/battguard set-boost off >/dev/null 2>&1 || true
     send_alert "critical" "battery-caution" "Charger Disconnected" "Power Saver enabled and CPU boost paused. Plug in before gaming."
 else
     command -v powerprofilesctl >/dev/null 2>&1 && { powerprofilesctl set performance || powerprofilesctl set balanced; } >/dev/null 2>&1 || true
+    systemctl stop --no-block battguard-watch.service 2>/dev/null || true
     /usr/local/bin/battguard set-boost on >/dev/null 2>&1 || true
     /usr/local/bin/battguard apply-limit 85 >/dev/null 2>&1 || true
     send_alert "normal" "battery-good-charging" "Charger Connected" "Performance profile and CPU boost restored."
@@ -299,6 +301,160 @@ udevadm control --reload-rules
 
 # Apply initial state cleanly
 /usr/local/bin/battguard-event >/dev/null 2>&1 || true
+
+
+mkdir -p /etc/battguard
+if [ ! -f /etc/battguard/games.list ]; then
+cat << "BGEOF" > /etc/battguard/games.list
+mgba
+mgba-qt
+retroarch
+pcsx2
+rpcs3
+dolphin-emu
+ryujinx
+ppsspp
+minecraft
+prismlauncher
+cs2
+dota2
+BGEOF
+fi
+cat << "BGEOF" > /usr/local/bin/battguard-watch
+#!/usr/bin/env python3
+import os, signal, subprocess, time
+from pathlib import Path
+GAMES_LIST = Path("/etc/battguard/games.list")
+ALLOW_FILE = Path("/run/battguard-allowed.list")
+IGNORE_EXE = {
+    "services.exe", "winedevice.exe", "plugplay.exe", "svchost.exe",
+    "rpcss.exe", "explorer.exe", "conhost.exe", "tabtip.exe", "start.exe",
+    "winemenubuilder.exe", "wineboot.exe", "rundll32.exe", "msiexec.exe",
+    "steam.exe", "steamwebhelper.exe", "epicgameslauncher.exe",
+    "eosoverlayrenderer-win64-shipping.exe", "eosoverlayrenderer-win32-shipping.exe",
+    "crashreportclient.exe", "launcher.exe", "hyp.exe", "zfgamebrowser.exe",
+}
+def on_battery():
+    ps_root = Path("/sys/class/power_supply")
+    if ps_root.is_dir():
+        for ps in ps_root.iterdir():
+            online, ptype = ps / "online", ps / "type"
+            if online.is_file() and ptype.is_file():
+                if ptype.read_text(errors="ignore").strip() in ("Mains", "USB", "USB_PD"):
+                    return online.read_text(errors="ignore").strip() == "0"
+        for ps in ps_root.iterdir():
+            if ps.name.startswith("BAT") or ps.name == "macsmc-battery":
+                st = ps / "status"
+                if st.is_file():
+                    return st.read_text(errors="ignore").strip() == "Discharging"
+    return False
+def load_custom():
+    if not GAMES_LIST.is_file(): return set()
+    return {ln.strip().lower() for ln in GAMES_LIST.read_text(errors="ignore").splitlines() if ln.strip() and not ln.strip().startswith("#")}
+def scan_games():
+    custom = load_custom()
+    found = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit(): continue
+        pid = int(entry)
+        try:
+            raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+            if not raw: continue
+            parts = [p.decode("utf-8", "ignore") for p in raw.split(bytes([0])) if p]
+            cmdline = " ".join(parts)
+            comm = Path(f"/proc/{pid}/comm").read_text(errors="ignore").strip()
+        except OSError: continue
+        if "SteamLaunch" in cmdline and "AppId=" in cmdline:
+            appid = next((t for t in parts if t.startswith("AppId=")), "Steam")
+            found.append((pid, f"steam:{appid}", f"Steam Game ({appid})"))
+            continue
+        exe_name = None
+        for token in parts:
+            tc = token.replace(chr(92), "/").strip().strip(chr(34))
+            if tc.lower().endswith(".exe"):
+                base = os.path.basename(tc)
+                if base.lower() not in IGNORE_EXE and not base.lower().startswith("crashreport"):
+                    exe_name = base
+                    break
+        if exe_name:
+            found.append((pid, f"exe:{exe_name.lower()}", exe_name))
+            continue
+        if comm and comm.lower() in custom:
+            found.append((pid, f"bin:{comm.lower()}", comm))
+    return found
+def kill_tree(root_pid, sig):
+    children = {}
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit(): continue
+        try:
+            stat = Path(f"/proc/{entry}/stat").read_text(errors="ignore")
+            ppid = int(stat[stat.rfind(")") + 2:].split()[1])
+            children.setdefault(ppid, []).append(int(entry))
+        except Exception: continue
+    order = []
+    def walk(p):
+        for c in children.get(p, []): walk(c)
+        order.append(p)
+    walk(root_pid)
+    for p in order:
+        try: os.kill(p, sig)
+        except OSError: pass
+def prompt_user(game_name):
+    nl = chr(10)
+    msg = f"AC Charger is UNPLUGGED! ({game_name}){nl}{nl}Plug in your adapter first to protect your battery.{nl}{nl}Do you want to play on battery anyway?"
+    run_user = Path("/run/user")
+    if not run_user.is_dir(): return False
+    for d in sorted(run_user.iterdir()):
+        if not d.name.isdigit() or int(d.name) < 1000: continue
+        try: uname = subprocess.check_output(["id", "-nu", d.name], text=True).strip()
+        except Exception: continue
+        wdisp = next((s.name for s in sorted(d.glob("wayland-*")) if not s.name.endswith(".lock")), "")
+        xdir = Path("/tmp/.X11-unix")
+        xdisp = next((":" + s.name[1:] for s in sorted(xdir.glob("X*"))), "") if xdir.is_dir() else ""
+        if not wdisp and not xdisp: continue
+        env_args = [f"XDG_RUNTIME_DIR={d}", f"DBUS_SESSION_BUS_ADDRESS=unix:path={d}/bus"]
+        if wdisp: env_args.append(f"WAYLAND_DISPLAY={wdisp}")
+        if xdisp: env_args.append(f"DISPLAY={xdisp}")
+        if Path("/usr/bin/zenity").is_file():
+            cmd = ["runuser", "-u", uname, "--", "env", *env_args, "/usr/bin/zenity", "--question", "--title=BattGuard: Gaming on Battery", f"--text={msg}", "--ok-label=Play on Battery Anyway", "--cancel-label=Close Game (Plug In)", "--default-cancel"]
+            return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        if Path("/usr/bin/kdialog").is_file():
+            cmd = ["runuser", "-u", uname, "--", "env", *env_args, "/usr/bin/kdialog", "--title", "BattGuard: Gaming on Battery", "--warningyesno", msg, "--yes-label", "Play on Battery Anyway", "--no-label", "Close Game (Plug In)"]
+            return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    return False
+def main():
+    allowed = set()
+    ALLOW_FILE.write_text("")
+    while on_battery():
+        unhandled = [(pid, k, n) for pid, k, n in scan_games() if k not in allowed]
+        if unhandled:
+            pid, key, name = unhandled[0]
+            if prompt_user(name):
+                for _, k, _ in scan_games(): allowed.add(k)
+                ALLOW_FILE.write_text(chr(10).join(sorted(allowed)))
+            else:
+                for gpid, _, _ in unhandled: kill_tree(gpid, signal.SIGTERM)
+                time.sleep(2)
+                for gpid, _, _ in unhandled: kill_tree(gpid, signal.SIGKILL)
+        time.sleep(2)
+if __name__ == "__main__": main()
+BGEOF
+chmod +x /usr/local/bin/battguard-watch
+cat << "BGEOF" > /etc/systemd/system/battguard-watch.service
+[Unit]
+Description=BattGuard Battery-Only Game Watcher
+After=graphical.target
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/battguard-watch
+Restart=no
+Nice=19
+IOSchedulingClass=idle
+[Install]
+WantedBy=multi-user.target
+BGEOF
+systemctl daemon-reload 2>/dev/null || true
+systemctl enable --now battguard-watch.service 2>/dev/null || true
 
 echo "BattGuard installed successfully. Zero background CPU/RAM overhead."
 /usr/local/bin/battguard status

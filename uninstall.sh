@@ -24,3 +24,7 @@ udevadm control --reload-rules
 systemctl daemon-reload
 
 echo "BattGuard has been completely removed and default charging settings restored."
+
+systemctl disable --now battguard-watch.service 2>/dev/null || true
+rm -f /etc/systemd/system/battguard-watch.service /usr/local/bin/battguard-watch /run/battguard-allowed.list
+systemctl daemon-reload 2>/dev/null || true
