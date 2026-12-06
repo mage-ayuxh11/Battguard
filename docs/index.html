@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>BattGuard — Zero-Overhead Laptop Battery Protector for Linux &amp; Windows</title>
+  <meta name="description" content="Free open-source laptop battery protector, health checker, and automatic game-on-battery blocker for Linux and Windows with 0% idle overhead on AC power.">
+  <style>
+    :root { --bg: #0d1117; --card: #161b22; --border: #30363d; --text: #e6edf3; --muted: #8b949e; --accent: #3fb950; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); line-height: 1.6; }
+    main { max-width: 860px; margin: 0 auto; padding: 48px 20px; }
+    h1 { font-size: 2.4rem; margin-bottom: 10px; }
+    .lead { color: var(--muted); font-size: 1.15rem; margin-bottom: 28px; }
+    .btns { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 36px; }
+    a.btn { background: var(--accent); color: #08130b; padding: 12px 20px; border-radius: 8px; text-decoration: none; font-weight: 700; }
+    a.btn.sec { background: var(--card); color: var(--text); border: 1px solid var(--border); }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 20px; margin-bottom: 20px; }
+    pre { background: #090d13; padding: 14px; border-radius: 8px; overflow-x: auto; border: 1px solid var(--border); }
+    code { font-family: ui-monospace, SFMono-Regular, monospace; color: #79c0ff; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin: 28px 0; }
+    img { max-width: 100%; border-radius: 8px; border: 1px solid var(--border); margin-top: 12px; }
+    footer { color: var(--muted); margin-top: 40px; font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>BattGuard</h1>
+    <p class="lead">Zero-overhead laptop battery protector, health checker, and automatic game-on-battery guard for Linux &amp; Windows.</p>
+    <div class="btns">
+      <a class="btn" href="https://github.com/mage-ayuxh11/Battguard/releases">Download v1.0.0</a>
+      <a class="btn sec" href="https://github.com/mage-ayuxh11/Battguard">View on GitHub</a>
+    </div>
+    <div class="grid">
+      <div class="card"><h3>0% Overhead on AC</h3><p>Event-driven via udev (Linux) and Kernel-Power Event 105 (Windows). Stops completely when plugged in.</p></div>
+      <div class="card"><h3>Auto Game Guard</h3><p>Detects games launched on battery and prompts to close or play anyway for light GBA and indie games.</p></div>
+      <div class="card"><h3>Battery Health Report</h3><p>Run <code>battguard status</code> anytime to check real battery health %, cycle count, and charge limits.</p></div>
+    </div>
+    <div class="card">
+      <h2>One-Line Install</h2>
+      <p><strong>Linux (Arch, CachyOS, Ubuntu, Fedora):</strong></p>
+      <pre><code>curl -fsSL https://raw.githubusercontent.com/mage-ayuxh11/Battguard/main/install.sh | sudo bash</code></pre>
+      <p><strong>Windows 10 &amp; 11 (Admin PowerShell):</strong></p>
+      <pre><code>irm https://raw.githubusercontent.com/mage-ayuxh11/Battguard/main/install.ps1 | iex</code></pre>
+    </div>
+    <div class="card">
+      <h2>Screenshots</h2>
+      <img src="https://raw.githubusercontent.com/mage-ayuxh11/Battguard/main/assets/popup.png" alt="BattGuard gaming on battery warning dialog">
+      <img src="https://raw.githubusercontent.com/mage-ayuxh11/Battguard/main/assets/status.png" alt="BattGuard battery health terminal report">
+    </div>
+    <footer>MIT Licensed &bull; Built by <a style="color:#79c0ff" href="https://github.com/mage-ayuxh11">mage-ayuxh11</a></footer>
+  </main>
+</body>
+</html>
