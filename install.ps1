@@ -54,7 +54,9 @@ $Battery = Get-CimInstance -ClassName Win32_Battery -ErrorAction SilentlyContinu
 if (-not $Battery) { exit 0 }
 
 # BatteryStatus 1 = Discharging (On Battery)
-if ($Battery.BatteryStatus -eq 1) {
+Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
+$PowerLine = [System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus
+if ($PowerLine -eq "Offline" -or $Battery.BatteryStatus -eq 1) {
     Add-Type -AssemblyName PresentationFramework -ErrorAction SilentlyContinue
     $Choice = [System.Windows.MessageBox]::Show("AC Charger is UNPLUGGED! Plug in your adapter first to protect your battery.`n`nDo you want to play on battery anyway?", "BattGuard: On Battery Power", "YesNo", "Warning", "No")
     if ($Choice -ne "Yes") { exit 1 }
