@@ -93,6 +93,14 @@ case "${1:-status}" in
         echo "CPU Boost:      $BOOST_INFO"
         ;;
 
+    report)
+      shift
+      if ! command -v python3 >/dev/null 2>&1; then
+        echo "BattGuard: python3 is required for battguard report." >&2
+        exit 1
+      fi
+      exec python3 /usr/local/lib/battguard/report.py "$@" 
+      ;;
     apply-limit)
         LIMIT="${2:-85}"
         if ! [[ "$LIMIT" =~ ^[0-9]+$ ]] || [ "$LIMIT" -lt 50 ] || [ "$LIMIT" -gt 100 ]; then
@@ -133,7 +141,7 @@ case "${1:-status}" in
         ;;
 
     *)
-        echo "Usage: battguard [status | apply-limit <50-100> | set-boost <on|off>]"
+        echo "Usage: battguard [status | report [--open] | apply-limit <50-100> | set-boost <on|off>]"
         ;;
 esac
 EOF
@@ -265,12 +273,14 @@ if [ "$NEW_STATE" = "battery" ]; then
     command -v powerprofilesctl >/dev/null 2>&1 && powerprofilesctl set power-saver >/dev/null 2>&1 || true
     systemctl start --no-block battguard-watch.service 2>/dev/null || true
     /usr/local/bin/battguard set-boost off >/dev/null 2>&1 || true
+    python3 /usr/local/lib/battguard/report.py --log ac-unplug >/dev/null 2>&1 || true
     send_alert "critical" "battery-caution" "Charger Disconnected" "Power Saver enabled and CPU boost paused. Plug in before gaming."
 else
     command -v powerprofilesctl >/dev/null 2>&1 && { powerprofilesctl set performance || powerprofilesctl set balanced; } >/dev/null 2>&1 || true
     systemctl stop --no-block battguard-watch.service 2>/dev/null || true
     /usr/local/bin/battguard set-boost on >/dev/null 2>&1 || true
     /usr/local/bin/battguard apply-limit 85 >/dev/null 2>&1 || true
+    python3 /usr/local/lib/battguard/report.py --log ac-plug >/dev/null 2>&1 || true
     send_alert "normal" "battery-good-charging" "Charger Connected" "Performance profile and CPU boost restored."
 fi
 EOF
@@ -454,7 +464,48 @@ IOSchedulingClass=idle
 WantedBy=multi-user.target
 BGEOF
 systemctl daemon-reload 2>/dev/null || true
-systemctl enable --now battguard-watch.service 2>/dev/null || true
+systemctl disable --now battguard-watch.service 2>/dev/null || true
+systemctl daemon-reload 2>/dev/null || true
+/usr/local/bin/battguard-event >/dev/null 2>&1 || true
 
 echo "BattGuard installed successfully. Zero background CPU/RAM overhead."
+
+# 6. Offline HTML Battery Report & Zero-Overhead Daily Logger
+mkdir -p /usr/local/lib/battguard /var/lib/battguard
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || pwd)" 
+if [ -f "$SCRIPT_DIR/battguard-report.py" ]; then
+  cp "$SCRIPT_DIR/battguard-report.py" /usr/local/lib/battguard/report.py
+elif [ -f "./battguard-report.py" ]; then
+  cp "./battguard-report.py" /usr/local/lib/battguard/report.py
+else
+  curl -fsSL https://raw.githubusercontent.com/mage-ayuxh11/Battguard/main/battguard-report.py -o /usr/local/lib/battguard/report.py
+fi
+chmod +x /usr/local/lib/battguard/report.py
+
+cat << 'EOF' > /etc/systemd/system/battguard-log.service
+[Unit]
+Description=BattGuard Daily Battery Health Snapshot
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/battguard/report.py --log daily
+EOF
+
+cat << 'EOF' > /etc/systemd/system/battguard-log.timer
+[Unit]
+Description=BattGuard Daily Battery Health Timer
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+
+systemctl daemon-reload 2>/dev/null || true
+systemctl enable --now battguard-log.timer 2>/dev/null || true
+python3 /usr/local/lib/battguard/report.py --log install >/dev/null 2>&1 || true
+
 /usr/local/bin/battguard status

@@ -1,54 +1,647 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>BattGuard — Zero-Overhead Laptop Battery Protector for Linux &amp; Windows</title>
-  <meta name="description" content="Free open-source laptop battery protector, health checker, and automatic game-on-battery blocker for Linux and Windows with 0% idle overhead on AC power.">
-  <style>
-    :root { --bg: #0d1117; --card: #161b22; --border: #30363d; --text: #e6edf3; --muted: #8b949e; --accent: #3fb950; }
-    * { box-sizing: border-box; }
-    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); line-height: 1.6; }
-    main { max-width: 860px; margin: 0 auto; padding: 48px 20px; }
-    h1 { font-size: 2.4rem; margin-bottom: 10px; }
-    .lead { color: var(--muted); font-size: 1.15rem; margin-bottom: 28px; }
-    .btns { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 36px; }
-    a.btn { background: var(--accent); color: #08130b; padding: 12px 20px; border-radius: 8px; text-decoration: none; font-weight: 700; }
-    a.btn.sec { background: var(--card); color: var(--text); border: 1px solid var(--border); }
-    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 20px; margin-bottom: 20px; }
-    pre { background: #090d13; padding: 14px; border-radius: 8px; overflow-x: auto; border: 1px solid var(--border); }
-    code { font-family: ui-monospace, SFMono-Regular, monospace; color: #79c0ff; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin: 28px 0; }
-    img { max-width: 100%; border-radius: 8px; border: 1px solid var(--border); margin-top: 12px; }
-    footer { color: var(--muted); margin-top: 40px; font-size: 0.9rem; }
-  </style>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BattGuard — Zero-Overhead Laptop Battery Guard &amp; Diagnostic Ledger</title>
+<meta name="description" content="Event-driven laptop battery protector, automatic game-on-battery guard, and offline HTML battery health report for Linux and Windows. 0% CPU and RAM overhead on AC power.">
+<meta property="og:title" content="BattGuard — Zero-Overhead Laptop Battery Guard">
+<meta property="og:description" content="Automatic game-on-battery protection and offline HTML battery wear diagnostics for Linux and Windows. 0% background overhead while plugged in.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://mage-ayuxh11.github.io/Battguard/">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "BattGuard",
+  "operatingSystem": "Linux, Windows",
+  "applicationCategory": "UtilitiesApplication",
+  "softwareVersion": "1.1.0",
+  "license": "https://opensource.org/licenses/MIT",
+  "url": "https://mage-ayuxh11.github.io/Battguard/",
+  "downloadUrl": "https://github.com/mage-ayuxh11/Battguard/releases",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+}
+</script>
+<style>
+  :root {
+    --bg: #f6f6f3;
+    --surface: #ffffff;
+    --ink: #141413;
+    --muted: #61615c;
+    --line: #e2e2dc;
+    --line-strong: #c8c8c0;
+    --good: #1f6f43;
+    --warn: #9a6700;
+    --bad: #b42318;
+    --series: #1d4ed8;
+    --series-fill: rgba(29, 78, 216, 0.08);
+    --code-bg: #f1f1ec;
+  }
+  [data-theme="dark"] {
+    --bg: #111210;
+    --surface: #171816;
+    --ink: #ebebea;
+    --muted: #93948e;
+    --line: #282a26;
+    --line-strong: #3c3f39;
+    --good: #4ead77;
+    --warn: #d8a234;
+    --bad: #e35d52;
+    --series: #60a5fa;
+    --series-fill: rgba(96, 165, 250, 0.11);
+    --code-bg: #111210;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    font-size: 14px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: inherit; text-decoration: none; }
+  .mono {
+    font-family: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+  .sheet {
+    max-width: 960px;
+    margin: 28px auto 64px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+  }
+  .topbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+    padding: 14px 32px;
+    border-bottom: 1px solid var(--line);
+    font-size: 12px;
+  }
+  .brand {
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    font-weight: 600;
+  }
+  .brand span { color: var(--muted); font-weight: 400; }
+  .nav {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    color: var(--muted);
+  }
+  .nav a:hover { color: var(--ink); }
+  button.ctrl {
+    background: transparent;
+    color: var(--ink);
+    border: 1px solid var(--line-strong);
+    padding: 5px 11px;
+    font-size: 12px;
+    font-family: inherit;
+    cursor: pointer;
+  }
+  button.ctrl:hover { border-color: var(--ink); }
+  .hero {
+    padding: 36px 32px 30px;
+    border-bottom: 1px solid var(--line);
+  }
+  .eyebrow {
+    font-size: 11px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 10px;
+  }
+  h1 {
+    margin: 0 0 12px;
+    font-size: 32px;
+    font-weight: 600;
+    letter-spacing: -0.025em;
+    line-height: 1.18;
+    max-width: 720px;
+  }
+  .lead {
+    margin: 0 0 24px;
+    color: var(--muted);
+    font-size: 15px;
+    max-width: 660px;
+  }
+  .install-box {
+    border: 1px solid var(--line-strong);
+    background: var(--bg);
+  }
+  .install-tabs {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    border-bottom: 1px solid var(--line);
+    padding: 0 12px 0 0;
+  }
+  .tab-group { display: flex; }
+  .tab-btn {
+    background: transparent;
+    border: none;
+    border-right: 1px solid var(--line);
+    color: var(--muted);
+    padding: 9px 16px;
+    font-size: 12px;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .tab-btn.active {
+    background: var(--surface);
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .install-cmd-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 13px 16px;
+    background: var(--code-bg);
+  }
+  .install-cmd {
+    font-size: 13px;
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+  .install-note {
+    padding: 8px 16px;
+    border-top: 1px solid var(--line);
+    font-size: 12px;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .install-note a {
+    color: var(--ink);
+    border-bottom: 1px solid var(--line-strong);
+  }
+  .kpis {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    border-bottom: 1px solid var(--line);
+  }
+  .kpi {
+    padding: 18px 24px;
+    border-right: 1px solid var(--line);
+  }
+  .kpi:last-child { border-right: none; }
+  .kpi-label {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+    margin-bottom: 6px;
+  }
+  .kpi-val {
+    font-size: 22px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    line-height: 1.2;
+  }
+  .kpi-sub {
+    margin-top: 4px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .tone-good { color: var(--good); }
+  .tone-warn { color: var(--warn); }
+  section {
+    padding: 26px 32px;
+    border-bottom: 1px solid var(--line);
+  }
+  section:last-of-type { border-bottom: none; }
+  .sec-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  h2 {
+    margin: 0;
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+  }
+  .sec-note { font-size: 12px; color: var(--muted); }
+  .preview-frame {
+    border: 1px solid var(--line-strong);
+    background: var(--bg);
+  }
+  .preview-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--line);
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .preview-body {
+    padding: 18px 20px;
+    background: var(--surface);
+  }
+  .cap-meter { margin-bottom: 16px; }
+  .cap-meter-head, .cap-meter-foot {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .cap-meter-head strong { color: var(--ink); font-weight: 600; }
+  .cap-track {
+    position: relative;
+    height: 9px;
+    background: var(--bg);
+    border: 1px solid var(--line-strong);
+    margin: 6px 0 5px;
+  }
+  .cap-fill { height: 100%; background: var(--warn); width: 83%; }
+  .cap-threshold {
+    position: absolute;
+    left: 70%;
+    top: -3px;
+    bottom: -3px;
+    width: 1px;
+    background: var(--ink);
+    opacity: 0.55;
+  }
+  .cap-meter-foot { position: relative; font-size: 11px; }
+  .cap-70-label { position: absolute; left: 70%; transform: translateX(-50%); white-space: nowrap; }
+  .chart-svg { width: 100%; height: auto; display: block; }
+  .grid-line { stroke: var(--line); stroke-width: 1; }
+  .axis-label, .design-label { fill: var(--muted); font-size: 11px; font-family: ui-monospace, monospace; }
+  .design-line { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 4 4; }
+  .series-line { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; }
+  .series-area { fill: var(--series-fill); }
+  .series-dot { fill: var(--surface); stroke: var(--series); stroke-width: 2; cursor: pointer; }
+  .shots {
+    display: grid;
+    grid-template-columns: 38% 1fr;
+    gap: 20px;
+    align-items: start;
+  }
+  .shot-box {
+    border: 1px solid var(--line);
+    background: var(--bg);
+    padding: 12px;
+  }
+  .shot-box img {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    margin: 0 auto;
+  }
+  .shot-cap {
+    margin-top: 10px;
+    font-size: 12px;
+    color: var(--muted);
+    border-top: 1px solid var(--line);
+    padding-top: 8px;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th {
+    text-align: left;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    padding: 8px 12px 8px 0;
+    border-bottom: 1px solid var(--line-strong);
+  }
+  td {
+    padding: 10px 12px 10px 0;
+    border-bottom: 1px solid var(--line);
+    vertical-align: top;
+  }
+  tr:last-child td { border-bottom: none; }
+  code {
+    background: var(--code-bg);
+    border: 1px solid var(--line);
+    padding: 1px 5px;
+    font-size: 12px;
+    font-family: ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace;
+  }
+  .tooltip {
+    position: fixed;
+    pointer-events: none;
+    background: var(--ink);
+    color: var(--surface);
+    padding: 5px 9px;
+    font-size: 12px;
+    display: none;
+    z-index: 99;
+  }
+  .foot {
+    padding: 16px 32px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .foot a:hover { color: var(--ink); }
+  @media (max-width: 760px) {
+    .sheet { margin: 0; border: none; }
+    .topbar, .hero, section, .foot { padding-left: 18px; padding-right: 18px; }
+    .nav a:not(.keep) { display: none; }
+    h1 { font-size: 25px; }
+    .kpis { grid-template-columns: repeat(2, 1fr); }
+    .kpi { border-bottom: 1px solid var(--line); }
+    .shots { grid-template-columns: 1fr; }
+  }
+</style>
 </head>
 <body>
-  <main>
-    <h1>BattGuard</h1>
-    <p class="lead">Zero-overhead laptop battery protector, health checker, and automatic game-on-battery guard for Linux &amp; Windows.</p>
-    <div class="btns">
-      <a class="btn" href="https://github.com/mage-ayuxh11/Battguard/releases">Download v1.0.0</a>
-      <a class="btn sec" href="https://github.com/mage-ayuxh11/Battguard">View on GitHub</a>
+<div class="tooltip mono" id="tip"></div>
+<main class="sheet">
+  <header class="topbar">
+    <div class="brand mono">BattGuard <span>/ v1.1.0</span></div>
+    <nav class="nav mono">
+      <a href="#report">Report</a>
+      <a href="#architecture">Architecture</a>
+      <a href="#commands">Commands</a>
+      <a href="https://github.com/mage-ayuxh11/Battguard" class="keep">GitHub</a>
+      <button class="ctrl" id="themeBtn" type="button">Dark mode</button>
+    </nav>
+  </header>
+
+  <section class="hero" id="install">
+    <div class="eyebrow mono">Linux &amp; Windows &middot; Event-Driven Battery Utility</div>
+    <h1>Protect your laptop battery from unplugged gaming and track real wear over time.</h1>
+    <p class="lead">
+      BattGuard stays completely inactive on AC power (0% CPU, 0% RAM). The instant you unplug, it caps thermal load, watches for games launched on battery, and logs capacity history for offline HTML diagnostics.
+    </p>
+
+    <div class="install-box">
+      <div class="install-tabs">
+        <div class="tab-group mono">
+          <button class="tab-btn active" type="button" data-os="linux">Linux (Arch / Debian / Fedora)</button>
+          <button class="tab-btn" type="button" data-os="windows">Windows 10 / 11</button>
+        </div>
+        <button class="ctrl mono" id="copyBtn" type="button">Copy</button>
+      </div>
+      <div class="install-cmd-row">
+        <span class="install-cmd mono" id="cmdText">curl -fsSL https://raw.githubusercontent.com/mage-ayuxh11/Battguard/main/install.sh | sudo bash</span>
+      </div>
+      <div class="install-note mono" id="cmdNote">
+        <span>Installs CLI, udev AC/DC hook, daily snapshot timer, and battguard report.</span>
+        <a href="https://github.com/mage-ayuxh11/Battguard/releases">Releases &amp; .bat installer &rarr;</a>
+      </div>
     </div>
-    <div class="grid">
-      <div class="card"><h3>0% Overhead on AC</h3><p>Event-driven via udev (Linux) and Kernel-Power Event 105 (Windows). Stops completely when plugged in.</p></div>
-      <div class="card"><h3>Auto Game Guard</h3><p>Detects games launched on battery and prompts to close or play anyway for light GBA and indie games.</p></div>
-      <div class="card"><h3>Battery Health Report</h3><p>Run <code>battguard status</code> anytime to check real battery health %, cycle count, and charge limits.</p></div>
+  </section>
+
+  <div class="kpis">
+    <div class="kpi">
+      <div class="kpi-label">AC Power Overhead</div>
+      <div class="kpi-val mono tone-good">0%</div>
+      <div class="kpi-sub mono">Exits on AC power</div>
     </div>
-    <div class="card">
-      <h2>One-Line Install</h2>
-      <p><strong>Linux (Arch, CachyOS, Ubuntu, Fedora):</strong></p>
-      <pre><code>curl -fsSL https://raw.githubusercontent.com/mage-ayuxh11/Battguard/main/install.sh | sudo bash</code></pre>
-      <p><strong>Windows 10 &amp; 11 (Admin PowerShell):</strong></p>
-      <pre><code>irm https://raw.githubusercontent.com/mage-ayuxh11/Battguard/main/install.ps1 | iex</code></pre>
+    <div class="kpi">
+      <div class="kpi-label">Trigger Engine</div>
+      <div class="kpi-val mono">Native OS</div>
+      <div class="kpi-sub mono">udev &middot; Event ID 105</div>
     </div>
-    <div class="card">
-      <h2>Screenshots</h2>
-      <img src="https://raw.githubusercontent.com/mage-ayuxh11/Battguard/main/assets/popup.png" alt="BattGuard gaming on battery warning dialog">
-      <img src="https://raw.githubusercontent.com/mage-ayuxh11/Battguard/main/assets/status.png" alt="BattGuard battery health terminal report">
+    <div class="kpi">
+      <div class="kpi-label">Diagnostics</div>
+      <div class="kpi-val mono">Offline HTML</div>
+      <div class="kpi-sub mono">Wear curve &amp; history</div>
     </div>
-    <footer>MIT Licensed &bull; Built by <a style="color:#79c0ff" href="https://github.com/mage-ayuxh11">mage-ayuxh11</a></footer>
-  </main>
+    <div class="kpi">
+      <div class="kpi-label">License</div>
+      <div class="kpi-val mono">MIT</div>
+      <div class="kpi-sub mono">Local only &middot; No telemetry</div>
+    </div>
+  </div>
+
+  <section id="report">
+    <div class="sec-head">
+      <h2>Offline Hardware Battery Ledger</h2>
+      <span class="sec-note mono" id="preview-readout">Hover points to inspect monthly capacity</span>
+    </div>
+    <div class="preview-frame">
+      <div class="preview-head mono">
+        <span>Sample Output &middot; 6-Month Capacity Degradation Ledger</span>
+        <span>Projected wear: -0.9% / month</span>
+      </div>
+      <div class="preview-body">
+        <div class="cap-meter">
+          <div class="cap-meter-head mono">
+            <span>Usable capacity: <strong>68.8 Wh</strong> (83.0%)</span>
+            <span>Wear loss: 14.2 Wh &middot; Design: 83.0 Wh</span>
+          </div>
+          <div class="cap-track">
+            <div class="cap-fill"></div>
+            <div class="cap-threshold" title="70% service threshold"></div>
+          </div>
+          <div class="cap-meter-foot mono">
+            <span>0%</span>
+            <span class="cap-70-label">70% service line</span>
+            <span>100%</span>
+          </div>
+        </div>
+        <svg viewBox="0 0 760 190" class="chart-svg" role="img" aria-label="Sample 6-month battery capacity degradation chart">
+          <line x1="54" y1="158" x2="742" y2="158" class="grid-line" />
+          <text x="46" y="162" text-anchor="end" class="axis-label">0 Wh</text>
+          <line x1="54" y1="124" x2="742" y2="124" class="grid-line" />
+          <text x="46" y="128" text-anchor="end" class="axis-label">25 Wh</text>
+          <line x1="54" y1="90" x2="742" y2="90" class="grid-line" />
+          <text x="46" y="94" text-anchor="end" class="axis-label">50 Wh</text>
+          <line x1="54" y1="56" x2="742" y2="56" class="grid-line" />
+          <text x="46" y="60" text-anchor="end" class="axis-label">75 Wh</text>
+          <line x1="54" y1="22" x2="742" y2="22" class="grid-line" />
+          <text x="46" y="26" text-anchor="end" class="axis-label">100 Wh</text>
+          <line x1="54" y1="45.1" x2="742" y2="45.1" class="design-line" />
+          <text x="742" y="40.1" text-anchor="end" class="design-label">Design 83.0 Wh</text>
+          <polygon points="54,158 54,58.4 191.6,59.7 329.2,61.6 466.8,62.4 604.4,63.7 742,64.4 742,158" class="series-area" />
+          <polyline points="54,58.4 191.6,59.7 329.2,61.6 466.8,62.4 604.4,63.7 742,64.4" class="series-line" />
+          <circle cx="54" cy="58.4" r="4" class="series-dot" data-tip="2026-07 · 73.2 Wh (88.2% health)" />
+          <circle cx="191.6" cy="59.7" r="4" class="series-dot" data-tip="2026-08 · 72.3 Wh (87.1% health)" />
+          <circle cx="329.2" cy="61.6" r="4" class="series-dot" data-tip="2026-09 · 70.9 Wh (85.4% health)" />
+          <circle cx="466.8" cy="62.4" r="4" class="series-dot" data-tip="2026-10 · 70.3 Wh (84.7% health)" />
+          <circle cx="604.4" cy="63.7" r="4" class="series-dot" data-tip="2026-11 · 69.3 Wh (83.5% health)" />
+          <circle cx="742" cy="64.4" r="4" class="series-dot" data-tip="2026-12 · 68.8 Wh (83.0% health)" />
+          <text x="54" y="180" text-anchor="start" class="axis-label">2026-07</text>
+          <text x="398" y="180" text-anchor="middle" class="axis-label">2026-09</text>
+          <text x="742" y="180" text-anchor="end" class="axis-label">2026-12</text>
+        </svg>
+      </div>
+    </div>
+    <p style="margin:14px 0 0;color:var(--muted);font-size:13px;">
+      On Windows, the report engine automatically parses native <code>powercfg /batteryreport /xml</code> history so multi-month wear curves appear on Day 1. On Linux, plug/unplug events and a lightweight daily <code>systemd</code> timer log snapshots to CSV with zero background polling.
+    </p>
+  </section>
+
+  <section id="architecture">
+    <div class="sec-head">
+      <h2>Platform Architecture</h2>
+      <span class="sec-note mono">Side-by-side Linux &amp; Windows behavior</span>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:22%;">Subsystem</th>
+          <th style="width:39%;">Linux</th>
+          <th style="width:39%;">Windows 10 / 11</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Power Event Hook</strong></td>
+          <td>Kernel <code>udev</code> rule on <code>POWER_SUPPLY_ONLINE</code> triggers <code>battguard-event</code>.</td>
+          <td>Task Scheduler event trigger on <code>Kernel-Power</code> Event ID <code>105</code>.</td>
+        </tr>
+        <tr>
+          <td><strong>Game-on-Battery Guard</strong></td>
+          <td>Starts <code>battguard-watch.service</code> only while unplugged; detects Steam, Heroic, Lutris, Wine/Proton, and custom entries.</td>
+          <td>Battery-only watcher checks active game processes and prompts to close or continue for light titles.</td>
+        </tr>
+        <tr>
+          <td><strong>Thermal &amp; Boost Cap</strong></td>
+          <td>Switches to <code>power-saver</code> and disables CPU Turbo Boost on battery; restores full performance on AC.</td>
+          <td>Caps DC processor max state at 80% and disables DC Turbo Boost via <code>powercfg</code>.</td>
+        </tr>
+        <tr>
+          <td><strong>Charge Limit</strong></td>
+          <td>Applies 85% sysfs threshold on ThinkPad, ASUS, MSI, Dell, IdeaPad, and System76; detects HP BIOS management.</td>
+          <td>Detects laptop vendor and guides you to the native BIOS/OEM 80% battery care toggle.</td>
+        </tr>
+        <tr>
+          <td><strong>HTML Wear Report</strong></td>
+          <td>Reads <code>/sys/class/power_supply</code>, UPower history, and daily CSV log into a self-contained HTML sheet.</td>
+          <td>Parses native <code>powercfg /batteryreport /xml</code> and WMI telemetry into the same offline HTML sheet.</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="commands">
+    <div class="sec-head">
+      <h2>Command Reference</h2>
+      <span class="sec-note mono">Available globally after install</span>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:38%;">Command</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="mono"><code>battguard status</code></td>
+          <td>Print current battery health %, charge level, cycle count, charge cap, and CPU boost state.</td>
+        </tr>
+        <tr>
+          <td class="mono"><code>battguard report --open</code></td>
+          <td>Generate the offline Hardware Battery Ledger HTML sheet and open it in your default browser.</td>
+        </tr>
+        <tr>
+          <td class="mono"><code>sudo battguard apply-limit 80</code></td>
+          <td>Set a custom Linux kernel charge threshold (50–100% on supported hardware).</td>
+        </tr>
+        <tr>
+          <td class="mono"><code>systemctl is-active battguard-watch.service</code></td>
+          <td>Confirm the Linux watcher returns <code>inactive</code> while plugged into AC power.</td>
+        </tr>
+        <tr>
+          <td class="mono"><code>battguard-run %command%</code></td>
+          <td>Optional Steam launch option to prompt before a game window initializes.</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <footer class="foot mono">
+    <span>BattGuard &middot; Open Source (MIT)</span>
+    <span>
+      <a href="https://github.com/mage-ayuxh11/Battguard">Repository</a> &middot;
+      <a href="https://github.com/mage-ayuxh11/Battguard/releases">Releases</a> &middot;
+      <a href="https://github.com/mage-ayuxh11/Battguard/issues">Issues</a>
+    </span>
+  </footer>
+</main>
+<script>
+(function() {
+  const root = document.documentElement;
+  const themeBtn = document.getElementById("themeBtn");
+  const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+  const saved = localStorage.getItem("bg-site-theme");
+  function setTheme(t) {
+    root.setAttribute("data-theme", t);
+    themeBtn.textContent = t === "dark" ? "Light mode" : "Dark mode";
+  }
+  setTheme(saved || (prefersDark ? "dark" : "light"));
+  themeBtn.addEventListener("click", function() {
+    const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+    localStorage.setItem("bg-site-theme", next);
+    setTheme(next);
+  });
+
+  const cmds = {
+    linux: {
+      cmd: "curl -fsSL https://raw.githubusercontent.com/mage-ayuxh11/Battguard/main/install.sh | sudo bash",
+      note: "Installs CLI, udev AC/DC hook, daily snapshot timer, and battguard report."
+    },
+    windows: {
+      cmd: "irm https://raw.githubusercontent.com/mage-ayuxh11/Battguard/main/install.ps1 | iex",
+      note: "Run in Admin PowerShell — or download Install-BattGuard.bat from Releases."
+    }
+  };
+  const cmdText = document.getElementById("cmdText");
+  const cmdNote = document.getElementById("cmdNote").firstElementChild;
+  const copyBtn = document.getElementById("copyBtn");
+  document.querySelectorAll(".tab-btn").forEach(function(btn) {
+    btn.addEventListener("click", function() {
+      document.querySelectorAll(".tab-btn").forEach(function(b) { b.classList.remove("active"); });
+      btn.classList.add("active");
+      const os = btn.getAttribute("data-os");
+      cmdText.textContent = cmds[os].cmd;
+      cmdNote.textContent = cmds[os].note;
+      copyBtn.textContent = "Copy";
+    });
+  });
+  copyBtn.addEventListener("click", function() {
+    navigator.clipboard.writeText(cmdText.textContent).then(function() {
+      copyBtn.textContent = "Copied";
+      setTimeout(function() { copyBtn.textContent = "Copy"; }, 1800);
+    });
+  });
+
+  const tip = document.getElementById("tip");
+  const readout = document.getElementById("preview-readout");
+  const defaultReadout = readout.innerHTML;
+  document.querySelectorAll("[data-tip]").forEach(function(el) {
+    el.addEventListener("mouseenter", function() {
+      const txt = el.getAttribute("data-tip");
+      tip.textContent = txt;
+      tip.style.display = "block";
+      readout.textContent = txt;
+    });
+    el.addEventListener("mousemove", function(e) {
+      tip.style.left = Math.min(e.clientX + 12, window.innerWidth - 260) + "px";
+      tip.style.top = (e.clientY - 30) + "px";
+    });
+    el.addEventListener("mouseleave", function() {
+      tip.style.display = "none";
+      readout.innerHTML = defaultReadout;
+    });
+  });
+})();
+</script>
 </body>
 </html>

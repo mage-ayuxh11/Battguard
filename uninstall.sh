@@ -28,3 +28,9 @@ echo "BattGuard has been completely removed and default charging settings restor
 systemctl disable --now battguard-watch.service 2>/dev/null || true
 rm -f /etc/systemd/system/battguard-watch.service /usr/local/bin/battguard-watch /run/battguard-allowed.list
 systemctl daemon-reload 2>/dev/null || true
+
+# Remove BattGuard report engine & daily logger timer
+systemctl disable --now battguard-log.timer 2>/dev/null || true
+rm -f /etc/systemd/system/battguard-log.timer /etc/systemd/system/battguard-log.service
+rm -rf /usr/local/lib/battguard /var/lib/battguard
+systemctl daemon-reload 2>/dev/null || true

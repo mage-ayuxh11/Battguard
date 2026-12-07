@@ -117,6 +117,10 @@ Set-Content -Path "$InstallDir\status.ps1" -Value $StatusScript
 
 $CliCmd = @'
 @echo off
+if /I "%~1"=="report" (
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%ProgramData%\BattGuard\report.ps1" %2 %3 %4 %5
+    exit /b %ERRORLEVEL%
+)
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%ProgramData%\BattGuard\status.ps1"
 '@
 Set-Content -Path "$InstallDir\battguard.cmd" -Value $CliCmd -Encoding Ascii
@@ -352,3 +356,13 @@ Start-ScheduledTask -TaskName "BattGuard-Watch" -ErrorAction SilentlyContinue
 
 Write-Host "BattGuard automatic battery-only game watcher enabled (0% overhead on AC)."
 
+# 10. Offline HTML Battery Ledger Report (parses native Windows powercfg XML history)
+$LocalReport = if ($PSScriptRoot) { Join-Path $PSScriptRoot "battguard-report.ps1" } else { "" }
+if ($LocalReport -and (Test-Path $LocalReport)) {
+    Copy-Item -Path $LocalReport -Destination "$InstallDir\report.ps1" -Force
+} elseif (Test-Path ".\battguard-report.ps1") {
+    Copy-Item -Path ".\battguard-report.ps1" -Destination "$InstallDir\report.ps1" -Force
+} else {
+    Invoke-WebRequest -Uri "https://raw.githubusercontent.com/mage-ayuxh11/Battguard/main/battguard-report.ps1" -OutFile "$InstallDir\report.ps1" -UseBasicParsing
+}
+Write-Host "BattGuard HTML diagnostic report ready. Run: battguard report --open" -ForegroundColor Cyan

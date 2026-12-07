@@ -1,7 +1,7 @@
 <div align="center">
 
 <h1>⚡ BattGuard</h1>
-<p><strong>Zero-overhead laptop battery protector, health checker &amp; automatic game-on-battery guard for Linux &amp; Windows.</strong></p>
+<p><strong>Zero-overhead laptop battery protector, offline HTML wear ledger &amp; automatic game-on-battery guard for Linux &amp; Windows.</strong></p>
 
 <p>
   <img src="https://img.shields.io/badge/OS-Linux%20%7C%20Windows-0969da?style=for-the-badge" alt="Linux and Windows" />
@@ -36,6 +36,11 @@
       </td>
     </tr>
   </table>
+</div>
+
+<div align="center">
+  <img src="assets/report.png" alt="BattGuard Offline HTML Battery Diagnostic Ledger" width="82%" /><br />
+  <sub><b>Offline HTML Hardware Battery Ledger (<code>battguard report --open</code>)</b></sub>
 </div>
 
 > [!IMPORTANT]
@@ -89,7 +94,8 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 | **🔋 Instant Unplug Detection** | Reads hardware AC power-line sensors (`ACAD/online` on Linux, `PowerLineStatus` on Windows), triggering protection the second you unplug—even at 100% charge. |
 | **🌡️ Auto Profiles & Thermal Cap** | **Linux:** Switches to `power-saver` and disables CPU Turbo Boost on battery; restores `performance` + Turbo Boost on AC.<br />**Windows:** Caps DC CPU max state at 80% and disables DC Turbo Boost to curb heat and voltage sag. |
 | **🛡️ 85% Charge Limit (Linux)** | Automatically sets an 85% charge threshold on supported laptops (ThinkPad, ASUS, MSI, Dell, IdeaPad, System76) and respects BIOS battery care on HP laptops. |
-| **📊 Battery Health Report** | Run `battguard status` anytime to inspect real battery health %, current charge, cycle count, charge cap, and CPU boost state. |
+| **📊 Offline HTML Wear Ledger** | Run `battguard report --open` to generate a self-contained HTML diagnostic report with degradation curves, monthly usage tables, and wear forecasts. Parses native `powercfg` XML history on Windows and zero-overhead daily/plug CSV logs on Linux. |
+| **⚡ Instant CLI Status** | Run `battguard status` anytime to check battery health %, current charge, cycle count, charge limit, and CPU boost state. |
 
 ---
 
@@ -101,6 +107,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 | **Automatic game-on-battery popup** | ✅ Yes | ❌ No | ❌ No |
 | **Cross-platform (Linux + Windows)** | ✅ Both | ❌ Linux only | ❌ Linux only |
 | **One-command battery health check** | ✅ `battguard status` | ✅ `tlp-stat -b` | ⚠️ Basic |
+| **Offline HTML degradation report** | ✅ `battguard report` | ❌ No | ❌ No |
 | **Zero-config install** | ✅ Yes | ⚠️ Needs tuning | ✅ Yes |
 
 ---
