@@ -60,7 +60,7 @@ curl -fsSL [https://raw.githubusercontent.com/mage-ayuxh11/Battguard/main/instal
 
 **Or via PowerShell (Run as Administrator):**
 ```powershell
-irm [https://raw.githubusercontent.com/mage-ayuxh11/Battguard/main/install.ps1](https://raw.githubusercontent.com/mage-ayuxh11/Battguard/main/install.ps1) | iex
+irm https://raw.githubusercontent.com/mage-ayuxh11/Battguard/main/install.ps1 | iex
 ```
 
 <details>
@@ -69,7 +69,7 @@ irm [https://raw.githubusercontent.com/mage-ayuxh11/Battguard/main/install.ps1](
 
 **Linux:**
 ```bash
-git clone [https://github.com/mage-ayuxh11/Battguard.git](https://github.com/mage-ayuxh11/Battguard.git)
+git clone https://github.com/mage-ayuxh11/Battguard.git
 cd Battguard
 less install.sh
 sudo bash install.sh
@@ -77,7 +77,7 @@ sudo bash install.sh
 
 **Windows (Admin PowerShell):**
 ```powershell
-git clone [https://github.com/mage-ayuxh11/Battguard.git](https://github.com/mage-ayuxh11/Battguard.git)
+git clone https://github.com/mage-ayuxh11/Battguard.git
 cd Battguard
 notepad install.ps1
 powershell -ExecutionPolicy Bypass -File .\install.ps1
