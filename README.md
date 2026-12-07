@@ -52,7 +52,7 @@
 
 ### Linux (CachyOS, Arch, Ubuntu, Debian, Fedora, Mint)
 ```bash
-curl -fsSL [https://raw.githubusercontent.com/mage-ayuxh11/Battguard/main/install.sh](https://raw.githubusercontent.com/mage-ayuxh11/Battguard/main/install.sh) | sudo bash
+curl -fsSL https://raw.githubusercontent.com/mage-ayuxh11/Battguard/main/install.sh | sudo bash
 ```
 
 ### Windows 10 & 11
