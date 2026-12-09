@@ -125,6 +125,7 @@ battguard report --open
 | Command / File | Purpose |
 | :--- | :--- |
 | `battguard status` | Show battery health %, charge %, cycle count, charge limit, and CPU boost |
+| `battguard report --open` | Generate and open the offline HTML Hardware Battery Ledger (Linux & Windows) |
 | `sudo battguard apply-limit 80` | Change Linux charge limit (50–100% on supported hardware) |
 | `systemctl is-active battguard-watch.service` | Verify the Linux watcher is `inactive` on AC power |
 | `/etc/battguard/games.list` *(Linux)* | Add custom native Linux game or emulator process names (one per line) |
