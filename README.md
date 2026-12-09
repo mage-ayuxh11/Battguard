@@ -82,6 +82,14 @@ cd Battguard
 notepad install.ps1
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
+
+### View Your Battery Ledger (Linux & Windows)
+
+After installing, generate and open your offline HTML battery wear report anytime:
+
+```bash
+battguard report --open
+```
 </details>
 
 ---

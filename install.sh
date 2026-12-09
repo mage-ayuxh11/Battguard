@@ -509,3 +509,5 @@ systemctl enable --now battguard-log.timer 2>/dev/null || true
 python3 /usr/local/lib/battguard/report.py --log install >/dev/null 2>&1 || true
 
 /usr/local/bin/battguard status
+echo ""
+echo "Run 'battguard report --open' anytime to view your offline HTML battery ledger."
