@@ -18,7 +18,7 @@ systemctl disable --now battguard-limit.service >/dev/null 2>&1 || true
 rm -f /etc/systemd/system/battguard-limit.service
 rm -f /etc/udev/rules.d/99-battguard.rules
 rm -f /usr/local/bin/battguard /usr/local/bin/battguard-run /usr/local/bin/battguard-event
-rm -f /run/battguard.state
+rm -f /run/battguard.state /run/battguard.lock /etc/battguard/limit
 
 udevadm control --reload-rules
 systemctl daemon-reload

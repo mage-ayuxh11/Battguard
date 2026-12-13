@@ -82,6 +82,7 @@ cd Battguard
 notepad install.ps1
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
+</details>
 
 ### View Your Battery Ledger (Linux & Windows)
 
@@ -90,7 +91,6 @@ After installing, generate and open your offline HTML battery wear report anytim
 ```bash
 battguard report --open
 ```
-</details>
 
 ---
 
@@ -98,10 +98,10 @@ battguard report --open
 
 | Capability | How It Protects Your Laptop |
 | :--- | :--- |
-| **🎮 Automatic Game Guard** | Detects games launched on battery (Steam, Heroic, Lutris, Wine/Proton, Epic, Riot, GOG, Xbox, emulators) with zero launcher config. Prompts you to **Close Game (Plug In)** or **Play on Battery Anyway** for light GBA/indie titles. |
-| **🔋 Instant Unplug Detection** | Reads hardware AC power-line sensors (`ACAD/online` on Linux, `PowerLineStatus` on Windows), triggering protection the second you unplug—even at 100% charge. |
-| **🌡️ Auto Profiles & Thermal Cap** | **Linux:** Switches to `power-saver` and disables CPU Turbo Boost on battery; restores `performance` + Turbo Boost on AC.<br />**Windows:** Caps DC CPU max state at 80% and disables DC Turbo Boost to curb heat and voltage sag. |
-| **🛡️ 85% Charge Limit (Linux)** | Automatically sets an 85% charge threshold on supported laptops (ThinkPad, ASUS, MSI, Dell, IdeaPad, System76) and respects BIOS battery care on HP laptops. |
+| **🎮 Automatic Game Guard** | Detects games launched on battery with zero launcher config (**Linux:** Steam `AppId=`, Wine/Proton `.exe` via Heroic/Lutris, and `/etc/battguard/games.list`; **Windows:** Steam, Epic, Riot, GOG, Xbox, emulators, and `games.txt`). Prompts you to **Close Game (Plug In)** or **Play on Battery Anyway** for light GBA/indie titles. |
+| **🔋 Instant Unplug Detection** | Reads hardware AC power-line sensors (`Mains`/`USB`/`USB_PD` `online` on Linux, `PowerLineStatus` on Windows), triggering protection the second you unplug—even at 100% charge. |
+| **🌡️ Auto Profiles & Thermal Cap** | **Linux:** Switches to `power-saver` and disables CPU Turbo Boost on battery; restores `performance`/`balanced` + Turbo Boost on AC.<br />**Windows:** Caps DC CPU max state at 80% and disables DC Turbo Boost to curb heat and voltage sag. |
+| **🛡️ 85% Charge Limit (Linux)** | Automatically sets an 85% charge threshold on supported laptops (ThinkPad, ASUS, MSI, Dell, System76), toggles Lenovo IdeaPad Conservation Mode (~60%), and respects BIOS battery care on HP laptops. Custom limits set via `apply-limit` persist across reboots and AC replugs. |
 | **📊 Offline HTML Wear Ledger** | Run `battguard report --open` to generate a self-contained HTML diagnostic report with degradation curves, monthly usage tables, and wear forecasts. Parses native `powercfg` XML history on Windows and zero-overhead daily/plug CSV logs on Linux. |
 | **⚡ Instant CLI Status** | Run `battguard status` anytime to check battery health %, current charge, cycle count, charge limit, and CPU boost state. |
 
@@ -125,12 +125,13 @@ battguard report --open
 | Command / File | Purpose |
 | :--- | :--- |
 | `battguard status` | Show battery health %, charge %, cycle count, charge limit, and CPU boost |
-| `battguard report --open` | Generate and open the offline HTML Hardware Battery Ledger (Linux & Windows) |
-| `sudo battguard apply-limit 80` | Change Linux charge limit (50–100% on supported hardware) |
+| `battguard report --open` | Generate and open the offline HTML Hardware Battery Ledger (supports `--out <path>` & `--json` on Linux & Windows) |
+| `sudo battguard apply-limit 80` | Change and persist Linux charge limit (50–100% on supported hardware) across reboots and AC replugs |
+| `sudo battguard set-boost <on\|off>` | Toggle CPU Turbo Boost manually on Linux |
 | `systemctl is-active battguard-watch.service` | Verify the Linux watcher is `inactive` on AC power |
 | `/etc/battguard/games.list` *(Linux)* | Add custom native Linux game or emulator process names (one per line) |
-| `C:\ProgramData\BattGuard\games.txt` *(Windows)* | Add custom Windows `.exe` process names (one per line) |
-| `battguard-run %command%` *(Optional)* | Steam Launch Option to prompt *before* a game window even opens |
+| `%ProgramData%\BattGuard\games.txt` *(Windows)* | Add custom Windows `.exe` process names (one per line; `C:\ProgramData\BattGuard\games.txt`) |
+| `battguard-run [--force] %command%` *(Optional)* | Steam Launch Option to prompt *before* a game window even opens (`--force` bypasses prompt) |
 
 ---
 

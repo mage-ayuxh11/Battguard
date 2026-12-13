@@ -14,7 +14,23 @@ cat << 'EOF' > /usr/local/bin/battguard
 set -u
 
 get_battery_path() {
-    ls -d /sys/class/power_supply/BAT* /sys/class/power_supply/macsmc-battery 2>/dev/null | head -n 1 || true
+    local bat
+    bat=$(ls -d /sys/class/power_supply/BAT* /sys/class/power_supply/macsmc-battery 2>/dev/null | head -n 1 || true)
+    if [ -n "$bat" ]; then
+        echo "$bat"
+        return
+    fi
+    for ps in /sys/class/power_supply/*; do
+        [ -d "$ps" ] || continue
+        if [ "$(cat "$ps/type" 2>/dev/null || true)" = "Battery" ]; then
+            echo "$ps"
+            return
+        fi
+    done
+}
+
+get_conservation_path() {
+    ls -d /sys/bus/platform/drivers/ideapad_acpi/*/conservation_mode 2>/dev/null | head -n 1 || true
 }
 
 get_ac_online() {
@@ -34,7 +50,8 @@ get_ac_online() {
 }
 
 BAT_PATH=$(get_battery_path)
-IDEAPAD_CONSERVATION="/sys/bus/platform/drivers/ideapad_acpi/VPC2004:00/conservation_mode"
+IDEAPAD_CONSERVATION=$(get_conservation_path)
+LIMIT_CONF="/etc/battguard/limit"
 
 case "${1:-status}" in
     status)
@@ -49,11 +66,11 @@ case "${1:-status}" in
         [ "$CYCLES" = "0" ] && CYCLES="N/A"
 
         if [ -f "$BAT_PATH/energy_full" ] && [ -f "$BAT_PATH/energy_full_design" ]; then
-            FULL=$(cat "$BAT_PATH/energy_full")
-            DESIGN=$(cat "$BAT_PATH/energy_full_design")
+            FULL=$(cat "$BAT_PATH/energy_full" 2>/dev/null || echo 0)
+            DESIGN=$(cat "$BAT_PATH/energy_full_design" 2>/dev/null || echo 0)
         elif [ -f "$BAT_PATH/charge_full" ] && [ -f "$BAT_PATH/charge_full_design" ]; then
-            FULL=$(cat "$BAT_PATH/charge_full")
-            DESIGN=$(cat "$BAT_PATH/charge_full_design")
+            FULL=$(cat "$BAT_PATH/charge_full" 2>/dev/null || echo 0)
+            DESIGN=$(cat "$BAT_PATH/charge_full_design" 2>/dev/null || echo 0)
         else
             FULL=0
             DESIGN=0
@@ -61,16 +78,16 @@ case "${1:-status}" in
 
         HEALTH="N/A"
         if [ "$DESIGN" -gt 0 ] 2>/dev/null; then
-            HEALTH=$(awk "BEGIN {printf \"%.1f%%\", ($FULL/$DESIGN)*100}")
+            HEALTH=$(LC_ALL=C awk "BEGIN {printf \"%.1f%%\", ($FULL/$DESIGN)*100}")
         fi
 
         if [ -f "$BAT_PATH/charge_control_end_threshold" ]; then
-            LIMIT_INFO="$(cat "$BAT_PATH/charge_control_end_threshold")%"
+            LIMIT_INFO="$(cat "$BAT_PATH/charge_control_end_threshold" 2>/dev/null || echo "?")%"
         elif [ -f "$BAT_PATH/charge_stop_threshold" ]; then
-            LIMIT_INFO="$(cat "$BAT_PATH/charge_stop_threshold")%"
-        elif [ -f "$IDEAPAD_CONSERVATION" ]; then
+            LIMIT_INFO="$(cat "$BAT_PATH/charge_stop_threshold" 2>/dev/null || echo "?")%"
+        elif [ -n "$IDEAPAD_CONSERVATION" ] && [ -f "$IDEAPAD_CONSERVATION" ]; then
             MODE=$(cat "$IDEAPAD_CONSERVATION" 2>/dev/null || echo "0")
-            [ "$MODE" = "1" ] && LIMIT_INFO="Conservation Mode ON (~60-80%)" || LIMIT_INFO="Conservation Mode OFF (100%)"
+            [ "$MODE" = "1" ] && LIMIT_INFO="Conservation Mode ON (~60%)" || LIMIT_INFO="Conservation Mode OFF (100%)"
         else
             VENDOR=$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null || echo "Generic")
             LIMIT_INFO="Managed by BIOS ($VENDOR)"
@@ -104,44 +121,98 @@ case "${1:-status}" in
     apply-limit)
         LIMIT="${2:-85}"
         if ! [[ "$LIMIT" =~ ^[0-9]+$ ]] || [ "$LIMIT" -lt 50 ] || [ "$LIMIT" -gt 100 ]; then
-            echo "Limit must be a number between 50 and 100."
+            echo "Limit must be a number between 50 and 100." >&2
             exit 1
         fi
 
         if [ -n "$BAT_PATH" ] && [ -f "$BAT_PATH/charge_control_end_threshold" ]; then
+            if [ ! -w "$BAT_PATH/charge_control_end_threshold" ]; then
+                echo "Permission denied writing charge threshold. Run with sudo: sudo battguard apply-limit $LIMIT" >&2
+                exit 1
+            fi
             if [ -f "$BAT_PATH/charge_control_start_threshold" ]; then
                 START=$(cat "$BAT_PATH/charge_control_start_threshold" 2>/dev/null || echo "0")
                 if [ "$START" -ge "$LIMIT" ] 2>/dev/null; then
                     echo "$((LIMIT - 5))" > "$BAT_PATH/charge_control_start_threshold" 2>/dev/null || true
                 fi
             fi
-            echo "$LIMIT" > "$BAT_PATH/charge_control_end_threshold" 2>/dev/null && \
+            if echo "$LIMIT" > "$BAT_PATH/charge_control_end_threshold" 2>/dev/null; then
+                mkdir -p /etc/battguard 2>/dev/null || true
+                echo "$LIMIT" > "$LIMIT_CONF" 2>/dev/null || true
                 echo "Charge threshold set to ${LIMIT}%."
-        elif [ -n "$BAT_PATH" ] && [ -f "$BAT_PATH/charge_stop_threshold" ]; then
-            echo "$LIMIT" > "$BAT_PATH/charge_stop_threshold" 2>/dev/null && \
-                echo "Charge threshold set to ${LIMIT}%."
-        elif [ -f "$IDEAPAD_CONSERVATION" ]; then
-            if [ "$LIMIT" -lt 100 ]; then
-                echo 1 > "$IDEAPAD_CONSERVATION" 2>/dev/null && echo "Lenovo Conservation Mode enabled."
             else
-                echo 0 > "$IDEAPAD_CONSERVATION" 2>/dev/null && echo "Lenovo Conservation Mode disabled."
+                echo "Failed to set charge threshold to ${LIMIT}%." >&2
+                exit 1
             fi
+        elif [ -n "$BAT_PATH" ] && [ -f "$BAT_PATH/charge_stop_threshold" ]; then
+            if [ ! -w "$BAT_PATH/charge_stop_threshold" ]; then
+                echo "Permission denied writing charge threshold. Run with sudo: sudo battguard apply-limit $LIMIT" >&2
+                exit 1
+            fi
+            if echo "$LIMIT" > "$BAT_PATH/charge_stop_threshold" 2>/dev/null; then
+                mkdir -p /etc/battguard 2>/dev/null || true
+                echo "$LIMIT" > "$LIMIT_CONF" 2>/dev/null || true
+                echo "Charge threshold set to ${LIMIT}%."
+            else
+                echo "Failed to set charge threshold to ${LIMIT}%." >&2
+                exit 1
+            fi
+        elif [ -n "$IDEAPAD_CONSERVATION" ] && [ -f "$IDEAPAD_CONSERVATION" ]; then
+            if [ ! -w "$IDEAPAD_CONSERVATION" ]; then
+                echo "Permission denied writing Conservation Mode. Run with sudo: sudo battguard apply-limit $LIMIT" >&2
+                exit 1
+            fi
+            if [ "$LIMIT" -lt 100 ]; then
+                if echo 1 > "$IDEAPAD_CONSERVATION" 2>/dev/null; then
+                    mkdir -p /etc/battguard 2>/dev/null || true
+                    echo "$LIMIT" > "$LIMIT_CONF" 2>/dev/null || true
+                    echo "Lenovo Conservation Mode enabled (~60% cap)."
+                else
+                    echo "Failed to enable Lenovo Conservation Mode." >&2
+                    exit 1
+                fi
+            else
+                if echo 0 > "$IDEAPAD_CONSERVATION" 2>/dev/null; then
+                    mkdir -p /etc/battguard 2>/dev/null || true
+                    echo "100" > "$LIMIT_CONF" 2>/dev/null || true
+                    echo "Lenovo Conservation Mode disabled (100%)."
+                else
+                    echo "Failed to disable Lenovo Conservation Mode." >&2
+                    exit 1
+                fi
+            fi
+        else
+            echo "No supported kernel charge-threshold sysfs interface found (BIOS-managed)."
         fi
         ;;
 
     set-boost)
         STATE="${2:-on}"
+        if [ "$STATE" != "on" ] && [ "$STATE" != "off" ]; then
+            echo "Usage: battguard set-boost <on|off>" >&2
+            exit 1
+        fi
+        BOOST_INTEL="/sys/devices/system/cpu/intel_pstate/no_turbo"
+        BOOST_CPUFREQ="/sys/devices/system/cpu/cpufreq/boost"
+        if [ -f "$BOOST_INTEL" ] && [ ! -w "$BOOST_INTEL" ] && [ "$(id -u)" -ne 0 ]; then
+            echo "Permission denied writing CPU boost state. Run with sudo." >&2
+            exit 1
+        fi
+        if [ -f "$BOOST_CPUFREQ" ] && [ ! -w "$BOOST_CPUFREQ" ] && [ "$(id -u)" -ne 0 ]; then
+            echo "Permission denied writing CPU boost state. Run with sudo." >&2
+            exit 1
+        fi
         if [ "$STATE" = "off" ]; then
-            [ -w /sys/devices/system/cpu/intel_pstate/no_turbo ] && echo 1 > /sys/devices/system/cpu/intel_pstate/no_turbo 2>/dev/null || true
-            [ -w /sys/devices/system/cpu/cpufreq/boost ] && echo 0 > /sys/devices/system/cpu/cpufreq/boost 2>/dev/null || true
+            [ -w "$BOOST_INTEL" ] && echo 1 > "$BOOST_INTEL" 2>/dev/null || true
+            [ -w "$BOOST_CPUFREQ" ] && echo 0 > "$BOOST_CPUFREQ" 2>/dev/null || true
         else
-            [ -w /sys/devices/system/cpu/intel_pstate/no_turbo ] && echo 0 > /sys/devices/system/cpu/intel_pstate/no_turbo 2>/dev/null || true
-            [ -w /sys/devices/system/cpu/cpufreq/boost ] && echo 1 > /sys/devices/system/cpu/cpufreq/boost 2>/dev/null || true
+            [ -w "$BOOST_INTEL" ] && echo 0 > "$BOOST_INTEL" 2>/dev/null || true
+            [ -w "$BOOST_CPUFREQ" ] && echo 1 > "$BOOST_CPUFREQ" 2>/dev/null || true
         fi
         ;;
 
     *)
-        echo "Usage: battguard [status | report [--open] | apply-limit <50-100> | set-boost <on|off>]"
+        echo "Usage: battguard [status | report [--open] [--out PATH] [--json] | apply-limit <50-100> | set-boost <on|off>]"
         ;;
 esac
 EOF
@@ -164,6 +235,15 @@ if [ "$#" -eq 0 ]; then
 fi
 
 BAT_PATH=$(ls -d /sys/class/power_supply/BAT* /sys/class/power_supply/macsmc-battery 2>/dev/null | head -n 1 || true)
+if [ -z "$BAT_PATH" ]; then
+    for ps in /sys/class/power_supply/*; do
+        [ -d "$ps" ] || continue
+        if [ "$(cat "$ps/type" 2>/dev/null || true)" = "Battery" ]; then
+            BAT_PATH="$ps"
+            break
+        fi
+    done
+fi
 
 # Desktop PC or no battery detected: always allow launch
 if [ -z "$BAT_PATH" ] || [ "$FORCE" -eq 1 ]; then
@@ -175,29 +255,39 @@ ON_BATT=0
 if [ "$STATUS" = "Discharging" ]; then
     ON_BATT=1
 else
+    FOUND_AC=0
+    AC_ONLINE=0
     for ps in /sys/class/power_supply/*; do
         [ -f "$ps/online" ] || continue
         ptype=$(cat "$ps/type" 2>/dev/null || true)
         if [ "$ptype" = "Mains" ] || [ "$ptype" = "USB" ] || [ "$ptype" = "USB_PD" ]; then
-            [ "$(cat "$ps/online" 2>/dev/null || echo 1)" = "0" ] && ON_BATT=1
-            break
+            FOUND_AC=1
+            if [ "$(cat "$ps/online" 2>/dev/null || echo 0)" = "1" ]; then
+                AC_ONLINE=1
+                break
+            fi
         fi
     done
+    [ "$FOUND_AC" -eq 1 ] && [ "$AC_ONLINE" -eq 0 ] && ON_BATT=1
 fi
 if [ "$ON_BATT" -eq 1 ]; then
     MSG="AC Charger is UNPLUGGED! Plug in your power adapter first to prevent battery wear and voltage drops.
 
 Do you want to play on battery anyway?"
     ALLOW=0
+    PROMPTED=0
     if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
         if command -v kdialog >/dev/null 2>&1; then
+            PROMPTED=1
             kdialog --title "BattGuard: On Battery" --warningyesno "$MSG" --yes-label "Play on Battery Anyway" --no-label "Cancel (Plug In)" >/dev/null 2>&1 && ALLOW=1
         elif command -v zenity >/dev/null 2>&1; then
+            PROMPTED=1
             zenity --question --title="BattGuard: On Battery" --text="$MSG" --ok-label="Play on Battery Anyway" --cancel-label="Cancel (Plug In)" --default-cancel >/dev/null 2>&1 && ALLOW=1
         elif command -v notify-send >/dev/null 2>&1; then
             notify-send -u critical -i battery-caution "BattGuard: Launch Blocked" "Charger unplugged! Use 'battguard-run --force <cmd>' to play on battery." 2>/dev/null || true
         fi
-    elif [ -t 0 ]; then
+    fi
+    if [ "$PROMPTED" -eq 0 ] && [ -t 0 ]; then
         printf "[BattGuard] Charger unplugged. Play on battery anyway? [y/N]: " >&2
         read -r ANS
         case "$ANS" in [yY]|[yY][eE][sS]) ALLOW=1 ;; esac
@@ -218,39 +308,58 @@ cat << 'EOF' > /usr/local/bin/battguard-event
 set -u
 
 STATE_FILE="/run/battguard.state"
+LOCK_FILE="/run/battguard.lock"
+LIMIT_CONF="/etc/battguard/limit"
 
-# Determine AC state from Mains/USB power supply entries
-AC_ONLINE="0"
-FOUND_AC=0
-for ps in /sys/class/power_supply/*; do
-    [ -f "$ps/online" ] || continue
-    type=$(cat "$ps/type" 2>/dev/null || true)
-    if [ "$type" = "Mains" ] || [ "$type" = "USB" ] || [ "$type" = "USB_PD" ]; then
-        FOUND_AC=1
-        if [ "$(cat "$ps/online" 2>/dev/null || echo 0)" = "1" ]; then
-            AC_ONLINE="1"
-            break
+exec 9>"$LOCK_FILE"
+flock 9
+
+read_ac_state() {
+    local ac_online="0" found_ac=0 ps type bat_path status
+    for ps in /sys/class/power_supply/*; do
+        [ -f "$ps/online" ] || continue
+        type=$(cat "$ps/type" 2>/dev/null || true)
+        if [ "$type" = "Mains" ] || [ "$type" = "USB" ] || [ "$type" = "USB_PD" ]; then
+            found_ac=1
+            if [ "$(cat "$ps/online" 2>/dev/null || echo 0)" = "1" ]; then
+                ac_online="1"
+                break
+            fi
         fi
+    done
+
+    if [ "$found_ac" -eq 0 ]; then
+        bat_path=$(ls -d /sys/class/power_supply/BAT* /sys/class/power_supply/macsmc-battery 2>/dev/null | head -n 1 || true)
+        if [ -z "$bat_path" ]; then
+            for ps in /sys/class/power_supply/*; do
+                [ -d "$ps" ] || continue
+                if [ "$(cat "$ps/type" 2>/dev/null || true)" = "Battery" ]; then
+                    bat_path="$ps"
+                    break
+                fi
+            done
+        fi
+        [ -z "$bat_path" ] && return 1
+        status=$(cat "$bat_path/status" 2>/dev/null || echo "")
+        [ "$status" = "Discharging" ] && ac_online="0" || ac_online="1"
     fi
-done
 
-if [ "$FOUND_AC" -eq 0 ]; then
-    BAT_PATH=$(ls -d /sys/class/power_supply/BAT* 2>/dev/null | head -n 1 || true)
-    [ -z "$BAT_PATH" ] && exit 0
-    STATUS=$(cat "$BAT_PATH/status" 2>/dev/null || echo "")
-    [ "$STATUS" = "Discharging" ] && AC_ONLINE="0" || AC_ONLINE="1"
-fi
+    [ "$ac_online" = "1" ] && echo "ac" || echo "battery"
+}
 
-NEW_STATE="battery"
-[ "$AC_ONLINE" = "1" ] && NEW_STATE="ac"
+NEW_STATE=$(read_ac_state) || exit 0
 
 # Debounce: exit immediately if state did not actually change
 PREV_STATE=$(cat "$STATE_FILE" 2>/dev/null || echo "")
 if [ "$NEW_STATE" = "$PREV_STATE" ]; then
     exit 0
 fi
-echo "$NEW_STATE" > "$STATE_FILE"
 sleep 1
+NEW_STATE=$(read_ac_state) || exit 0
+if [ "$NEW_STATE" = "$PREV_STATE" ]; then
+    exit 0
+fi
+printf '%s\n' "$NEW_STATE" > "${STATE_FILE}.tmp" && mv -f "${STATE_FILE}.tmp" "$STATE_FILE"
 
 # Wayland & X11 safe desktop notifications
 send_alert() {
@@ -264,7 +373,7 @@ send_alert() {
         [[ "$uid" =~ ^[0-9]+$ ]] && [ "$uid" -ge 1000 ] || continue
         user=$(id -nu "$uid" 2>/dev/null || true)
         [ -n "$user" ] || continue
-        runuser -u "$user" -- env DBUS_SESSION_BUS_ADDRESS="unix:path=$dir/bus" \
+        runuser -u "$user" -- env XDG_RUNTIME_DIR="$dir" DBUS_SESSION_BUS_ADDRESS="unix:path=$dir/bus" \
             notify-send -u "$urgency" -i "$icon" "$title" "$body" >/dev/null 2>&1 &
     done
 }
@@ -279,7 +388,9 @@ else
     command -v powerprofilesctl >/dev/null 2>&1 && { powerprofilesctl set performance || powerprofilesctl set balanced; } >/dev/null 2>&1 || true
     systemctl stop --no-block battguard-watch.service 2>/dev/null || true
     /usr/local/bin/battguard set-boost on >/dev/null 2>&1 || true
-    /usr/local/bin/battguard apply-limit 85 >/dev/null 2>&1 || true
+    LIMIT=$(cat "$LIMIT_CONF" 2>/dev/null || echo "85")
+    [[ "$LIMIT" =~ ^[0-9]+$ ]] && [ "$LIMIT" -ge 50 ] && [ "$LIMIT" -le 100 ] || LIMIT="85"
+    /usr/local/bin/battguard apply-limit "$LIMIT" >/dev/null 2>&1 || true
     python3 /usr/local/lib/battguard/report.py --log ac-plug >/dev/null 2>&1 || true
     send_alert "normal" "battery-good-charging" "Charger Connected" "Performance profile and CPU boost restored."
 fi
@@ -291,15 +402,15 @@ cat << 'EOF' > /etc/udev/rules.d/99-battguard.rules
 SUBSYSTEM=="power_supply", ACTION=="change", ENV{POWER_SUPPLY_ONLINE}=="0|1", RUN+="/usr/bin/systemd-run --no-block /usr/local/bin/battguard-event"
 EOF
 
-# 5. Persist 85% charge limit across reboots (for supported hardware)
+# 5. Persist charge limit across reboots (for supported hardware)
 cat << 'EOF' > /etc/systemd/system/battguard-limit.service
 [Unit]
-Description=Apply BattGuard 85% Charge Threshold
+Description=Apply BattGuard Charge Threshold
 After=multi-user.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/battguard apply-limit 85
+ExecStart=/bin/sh -c 'LIMIT=$(cat /etc/battguard/limit 2>/dev/null || echo 85); exec /usr/local/bin/battguard apply-limit "$LIMIT"'
 
 [Install]
 WantedBy=multi-user.target
@@ -308,9 +419,6 @@ EOF
 systemctl daemon-reload
 systemctl enable --now battguard-limit.service >/dev/null 2>&1 || true
 udevadm control --reload-rules
-
-# Apply initial state cleanly
-/usr/local/bin/battguard-event >/dev/null 2>&1 || true
 
 
 mkdir -p /etc/battguard
@@ -332,7 +440,7 @@ BGEOF
 fi
 cat << "BGEOF" > /usr/local/bin/battguard-watch
 #!/usr/bin/env python3
-import os, signal, subprocess, time
+import os, shutil, signal, subprocess, time
 from pathlib import Path
 GAMES_LIST = Path("/etc/battguard/games.list")
 ALLOW_FILE = Path("/run/battguard-allowed.list")
@@ -347,13 +455,18 @@ IGNORE_EXE = {
 def on_battery():
     ps_root = Path("/sys/class/power_supply")
     if ps_root.is_dir():
-        for ps in ps_root.iterdir():
+        found_ac = False
+        for ps in sorted(ps_root.iterdir()):
             online, ptype = ps / "online", ps / "type"
             if online.is_file() and ptype.is_file():
                 if ptype.read_text(errors="ignore").strip() in ("Mains", "USB", "USB_PD"):
-                    return online.read_text(errors="ignore").strip() == "0"
-        for ps in ps_root.iterdir():
-            if ps.name.startswith("BAT") or ps.name == "macsmc-battery":
+                    found_ac = True
+                    if online.read_text(errors="ignore").strip() == "1":
+                        return False
+        if found_ac:
+            return True
+        for ps in sorted(ps_root.iterdir()):
+            if ps.name.startswith("BAT") or ps.name == "macsmc-battery" or ((ps / "type").is_file() and (ps / "type").read_text(errors="ignore").strip() == "Battery"):
                 st = ps / "status"
                 if st.is_file():
                     return st.read_text(errors="ignore").strip() == "Discharging"
@@ -409,11 +522,23 @@ def kill_tree(root_pid, sig):
     for p in order:
         try: os.kill(p, sig)
         except OSError: pass
+def find_xauthority(runtime_dir, uname):
+    for candidate in (runtime_dir / "Xauthority", runtime_dir / "gdm" / "Xauthority", Path(os.path.expanduser(f"~{uname}")) / ".Xauthority"):
+        if candidate.is_file():
+            return str(candidate)
+    for pattern in ("xauth_*", ".mutter-Xwaylandauth.*"):
+        for hit in sorted(runtime_dir.glob(pattern)):
+            if hit.is_file():
+                return str(hit)
+    return ""
 def prompt_user(game_name):
     nl = chr(10)
     msg = f"AC Charger is UNPLUGGED! ({game_name}){nl}{nl}Plug in your adapter first to protect your battery.{nl}{nl}Do you want to play on battery anyway?"
     run_user = Path("/run/user")
-    if not run_user.is_dir(): return False
+    if not run_user.is_dir(): return True
+    zenity_bin = shutil.which("zenity")
+    kdialog_bin = shutil.which("kdialog")
+    notify_bin = shutil.which("notify-send")
     for d in sorted(run_user.iterdir()):
         if not d.name.isdigit() or int(d.name) < 1000: continue
         try: uname = subprocess.check_output(["id", "-nu", d.name], text=True).strip()
@@ -424,14 +549,23 @@ def prompt_user(game_name):
         if not wdisp and not xdisp: continue
         env_args = [f"XDG_RUNTIME_DIR={d}", f"DBUS_SESSION_BUS_ADDRESS=unix:path={d}/bus"]
         if wdisp: env_args.append(f"WAYLAND_DISPLAY={wdisp}")
-        if xdisp: env_args.append(f"DISPLAY={xdisp}")
-        if Path("/usr/bin/zenity").is_file():
-            cmd = ["runuser", "-u", uname, "--", "env", *env_args, "/usr/bin/zenity", "--question", "--title=BattGuard: Gaming on Battery", f"--text={msg}", "--ok-label=Play on Battery Anyway", "--cancel-label=Close Game (Plug In)", "--default-cancel"]
-            return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
-        if Path("/usr/bin/kdialog").is_file():
-            cmd = ["runuser", "-u", uname, "--", "env", *env_args, "/usr/bin/kdialog", "--title", "BattGuard: Gaming on Battery", "--warningyesno", msg, "--yes-label", "Play on Battery Anyway", "--no-label", "Close Game (Plug In)"]
-            return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
-    return False
+        if xdisp:
+            env_args.append(f"DISPLAY={xdisp}")
+            xauth = find_xauthority(d, uname)
+            if xauth: env_args.append(f"XAUTHORITY={xauth}")
+        if zenity_bin:
+            cmd = ["runuser", "-u", uname, "--", "env", *env_args, zenity_bin, "--question", "--title=BattGuard: Gaming on Battery", f"--text={msg}", "--ok-label=Play on Battery Anyway", "--cancel-label=Close Game (Plug In)", "--default-cancel"]
+            rc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+            if rc in (0, 1, 5): return rc == 0
+        if kdialog_bin:
+            cmd = ["runuser", "-u", uname, "--", "env", *env_args, kdialog_bin, "--title", "BattGuard: Gaming on Battery", "--warningyesno", msg, "--yes-label", "Play on Battery Anyway", "--no-label", "Close Game (Plug In)"]
+            rc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+            if rc in (0, 1): return rc == 0
+        if notify_bin:
+            cmd = ["runuser", "-u", uname, "--", "env", *env_args, notify_bin, "-u", "critical", "-i", "battery-caution", "BattGuard: Gaming on Battery", f"{game_name} is running on battery! Install zenity or kdialog for interactive prompts."]
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True
+    return True
 def main():
     allowed = set()
     ALLOW_FILE.write_text("")
@@ -440,12 +574,13 @@ def main():
         if unhandled:
             pid, key, name = unhandled[0]
             if prompt_user(name):
-                for _, k, _ in scan_games(): allowed.add(k)
+                allowed.add(key)
                 ALLOW_FILE.write_text(chr(10).join(sorted(allowed)))
             else:
-                for gpid, _, _ in unhandled: kill_tree(gpid, signal.SIGTERM)
+                targets = [gpid for gpid, gk, _ in unhandled if gk == key]
+                for gpid in targets: kill_tree(gpid, signal.SIGTERM)
                 time.sleep(2)
-                for gpid, _, _ in unhandled: kill_tree(gpid, signal.SIGKILL)
+                for gpid in targets: kill_tree(gpid, signal.SIGKILL)
         time.sleep(2)
 if __name__ == "__main__": main()
 BGEOF
@@ -466,7 +601,6 @@ BGEOF
 systemctl daemon-reload 2>/dev/null || true
 systemctl disable --now battguard-watch.service 2>/dev/null || true
 systemctl daemon-reload 2>/dev/null || true
-/usr/local/bin/battguard-event >/dev/null 2>&1 || true
 
 echo "BattGuard installed successfully. Zero background CPU/RAM overhead."
 
@@ -506,6 +640,8 @@ EOF
 
 systemctl daemon-reload 2>/dev/null || true
 systemctl enable --now battguard-log.timer 2>/dev/null || true
+rm -f /run/battguard.state
+/usr/local/bin/battguard-event >/dev/null 2>&1 || true
 python3 /usr/local/lib/battguard/report.py --log install >/dev/null 2>&1 || true
 
 /usr/local/bin/battguard status

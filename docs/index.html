@@ -65,7 +65,7 @@
   }
   a { color: inherit; text-decoration: none; }
   .mono {
-    font-family: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+    font-family: ui-monospace, "JetBrains Mono", "Cascadia Mono", "SFMono-Regular", Menlo, Consolas, monospace;
     font-variant-numeric: tabular-nums;
   }
   .sheet {
@@ -78,7 +78,8 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
-    gap: 16px;
+    flex-wrap: wrap;
+    gap: 12px 16px;
     padding: 14px 32px;
     border-bottom: 1px solid var(--line);
     font-size: 12px;
@@ -92,7 +93,8 @@
   .nav {
     display: flex;
     align-items: center;
-    gap: 18px;
+    flex-wrap: wrap;
+    gap: 14px 18px;
     color: var(--muted);
   }
   .nav a:hover { color: var(--ink); }
@@ -106,6 +108,10 @@
     cursor: pointer;
   }
   button.ctrl:hover { border-color: var(--ink); }
+  button.ctrl:focus-visible, .tab-btn:focus-visible, .nav a:focus-visible, [data-tip]:focus-visible {
+    outline: 2px solid var(--series);
+    outline-offset: 2px;
+  }
   .hero {
     padding: 36px 32px 30px;
     border-bottom: 1px solid var(--line);
@@ -139,10 +145,12 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
     border-bottom: 1px solid var(--line);
     padding: 0 12px 0 0;
   }
-  .tab-group { display: flex; }
+  .tab-group { display: flex; flex-wrap: wrap; }
   .tab-btn {
     background: transparent;
     border: none;
@@ -224,7 +232,8 @@
     display: flex;
     justify-content: space-between;
     align-items: baseline;
-    gap: 12px;
+    flex-wrap: wrap;
+    gap: 6px 12px;
     margin-bottom: 16px;
   }
   h2 {
@@ -256,6 +265,8 @@
   .cap-meter-head, .cap-meter-foot {
     display: flex;
     justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px 12px;
     font-size: 12px;
     color: var(--muted);
   }
@@ -310,6 +321,7 @@
     border-top: 1px solid var(--line);
     padding-top: 8px;
   }
+  .table-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th {
     text-align: left;
@@ -361,7 +373,10 @@
     .nav a:not(.keep) { display: none; }
     h1 { font-size: 25px; }
     .kpis { grid-template-columns: repeat(2, 1fr); }
-    .kpi { border-bottom: 1px solid var(--line); }
+    .kpi { min-width: 0; padding: 16px; border-bottom: 1px solid var(--line); }
+    .kpi:nth-child(2n) { border-right: none; }
+    .kpi:nth-last-child(-n+2) { border-bottom: none; }
+    .kpi-val { font-size: 19px; overflow-wrap: anywhere; }
     .shots { grid-template-columns: 1fr; }
   }
 </style>
@@ -469,12 +484,12 @@
           <text x="742" y="40.1" text-anchor="end" class="design-label">Design 83.0 Wh</text>
           <polygon points="54,158 54,58.4 191.6,59.7 329.2,61.6 466.8,62.4 604.4,63.7 742,64.4 742,158" class="series-area" />
           <polyline points="54,58.4 191.6,59.7 329.2,61.6 466.8,62.4 604.4,63.7 742,64.4" class="series-line" />
-          <circle cx="54" cy="58.4" r="4" class="series-dot" data-tip="2026-07 · 73.2 Wh (88.2% health)" />
-          <circle cx="191.6" cy="59.7" r="4" class="series-dot" data-tip="2026-08 · 72.3 Wh (87.1% health)" />
-          <circle cx="329.2" cy="61.6" r="4" class="series-dot" data-tip="2026-09 · 70.9 Wh (85.4% health)" />
-          <circle cx="466.8" cy="62.4" r="4" class="series-dot" data-tip="2026-10 · 70.3 Wh (84.7% health)" />
-          <circle cx="604.4" cy="63.7" r="4" class="series-dot" data-tip="2026-11 · 69.3 Wh (83.5% health)" />
-          <circle cx="742" cy="64.4" r="4" class="series-dot" data-tip="2026-12 · 68.8 Wh (83.0% health)" />
+          <circle cx="54" cy="58.4" r="4" class="series-dot" tabindex="0" data-tip="2026-07 · 73.2 Wh (88.2% health)" />
+          <circle cx="191.6" cy="59.7" r="4" class="series-dot" tabindex="0" data-tip="2026-08 · 72.3 Wh (87.1% health)" />
+          <circle cx="329.2" cy="61.6" r="4" class="series-dot" tabindex="0" data-tip="2026-09 · 70.9 Wh (85.4% health)" />
+          <circle cx="466.8" cy="62.4" r="4" class="series-dot" tabindex="0" data-tip="2026-10 · 70.3 Wh (84.7% health)" />
+          <circle cx="604.4" cy="63.7" r="4" class="series-dot" tabindex="0" data-tip="2026-11 · 69.3 Wh (83.5% health)" />
+          <circle cx="742" cy="64.4" r="4" class="series-dot" tabindex="0" data-tip="2026-12 · 68.8 Wh (83.0% health)" />
           <text x="54" y="180" text-anchor="start" class="axis-label">2026-07</text>
           <text x="398" y="180" text-anchor="middle" class="axis-label">2026-09</text>
           <text x="742" y="180" text-anchor="end" class="axis-label">2026-12</text>
@@ -491,6 +506,7 @@
       <h2>Platform Architecture</h2>
       <span class="sec-note mono">Side-by-side Linux &amp; Windows behavior</span>
     </div>
+    <div class="table-wrap">
     <table>
       <thead>
         <tr>
@@ -507,17 +523,17 @@
         </tr>
         <tr>
           <td><strong>Game-on-Battery Guard</strong></td>
-          <td>Starts <code>battguard-watch.service</code> only while unplugged; detects Steam, Heroic, Lutris, Wine/Proton, and custom entries.</td>
-          <td>Battery-only watcher checks active game processes and prompts to close or continue for light titles.</td>
+          <td>Starts <code>battguard-watch.service</code> only while unplugged; detects Steam (<code>AppId=</code>), Wine/Proton <code>.exe</code> games (Heroic/Lutris), and custom entries.</td>
+          <td>Battery-only watcher checks active game processes (launcher dirs + <code>games.txt</code>) and prompts to close or continue for light titles.</td>
         </tr>
         <tr>
           <td><strong>Thermal &amp; Boost Cap</strong></td>
-          <td>Switches to <code>power-saver</code> and disables CPU Turbo Boost on battery; restores full performance on AC.</td>
+          <td>Switches to <code>power-saver</code> and disables CPU Turbo Boost on battery; restores performance/balanced + Turbo Boost on AC.</td>
           <td>Caps DC processor max state at 80% and disables DC Turbo Boost via <code>powercfg</code>.</td>
         </tr>
         <tr>
           <td><strong>Charge Limit</strong></td>
-          <td>Applies 85% sysfs threshold on ThinkPad, ASUS, MSI, Dell, IdeaPad, and System76; detects HP BIOS management.</td>
+          <td>Applies 85% sysfs threshold (persisted via <code>apply-limit</code>) on ThinkPad, ASUS, MSI, Dell, and System76; toggles IdeaPad Conservation Mode (~60%); detects HP BIOS management.</td>
           <td>Detects laptop vendor and guides you to the native BIOS/OEM 80% battery care toggle.</td>
         </tr>
         <tr>
@@ -527,6 +543,7 @@
         </tr>
       </tbody>
     </table>
+    </div>
   </section>
 
   <section id="commands">
@@ -534,10 +551,11 @@
       <h2>Command Reference</h2>
       <span class="sec-note mono">Available globally after install</span>
     </div>
+    <div class="table-wrap">
     <table>
       <thead>
         <tr>
-          <th style="width:38%;">Command</th>
+          <th style="width:42%;">Command</th>
           <th>Action</th>
         </tr>
       </thead>
@@ -548,22 +566,27 @@
         </tr>
         <tr>
           <td class="mono"><code>battguard report --open</code></td>
-          <td>Generate the offline Hardware Battery Ledger HTML sheet and open it in your default browser.</td>
+          <td>Generate the offline Hardware Battery Ledger HTML sheet and open it in your browser (supports <code>--out PATH</code> and <code>--json</code>).</td>
         </tr>
         <tr>
           <td class="mono"><code>sudo battguard apply-limit 80</code></td>
-          <td>Set a custom Linux kernel charge threshold (50–100% on supported hardware).</td>
+          <td>Set and persist a custom Linux kernel charge threshold (50–100% on supported hardware) across reboots and AC replugs.</td>
+        </tr>
+        <tr>
+          <td class="mono"><code>sudo battguard set-boost on|off</code></td>
+          <td>Toggle CPU Turbo Boost manually on Linux.</td>
         </tr>
         <tr>
           <td class="mono"><code>systemctl is-active battguard-watch.service</code></td>
           <td>Confirm the Linux watcher returns <code>inactive</code> while plugged into AC power.</td>
         </tr>
         <tr>
-          <td class="mono"><code>battguard-run %command%</code></td>
-          <td>Optional Steam launch option to prompt before a game window initializes.</td>
+          <td class="mono"><code>battguard-run [--force] %command%</code></td>
+          <td>Optional Steam launch option to prompt before a game window initializes (<code>--force</code> bypasses prompt).</td>
         </tr>
       </tbody>
     </table>
+    </div>
   </section>
 
   <footer class="foot mono">
@@ -584,6 +607,7 @@
   function setTheme(t) {
     root.setAttribute("data-theme", t);
     themeBtn.textContent = t === "dark" ? "Light mode" : "Dark mode";
+    themeBtn.setAttribute("aria-pressed", t === "dark" ? "true" : "false");
   }
   setTheme(saved || (prefersDark ? "dark" : "light"));
   themeBtn.addEventListener("click", function() {
@@ -624,22 +648,36 @@
 
   const tip = document.getElementById("tip");
   const readout = document.getElementById("preview-readout");
-  const defaultReadout = readout.innerHTML;
+  const defaultReadout = readout.textContent;
+  function positionTip(x, y) {
+    const tw = tip.offsetWidth || 180;
+    const th = tip.offsetHeight || 28;
+    const left = Math.max(8, Math.min(x + 12, window.innerWidth - tw - 8));
+    const top = (y - th - 10 < 8) ? Math.min(y + 14, window.innerHeight - th - 8) : (y - th - 10);
+    tip.style.left = left + "px";
+    tip.style.top = Math.max(8, top) + "px";
+  }
   document.querySelectorAll("[data-tip]").forEach(function(el) {
-    el.addEventListener("mouseenter", function() {
+    function show(cx, cy) {
       const txt = el.getAttribute("data-tip");
       tip.textContent = txt;
       tip.style.display = "block";
       readout.textContent = txt;
-    });
-    el.addEventListener("mousemove", function(e) {
-      tip.style.left = Math.min(e.clientX + 12, window.innerWidth - 260) + "px";
-      tip.style.top = (e.clientY - 30) + "px";
-    });
-    el.addEventListener("mouseleave", function() {
+      if (typeof cx === "number") positionTip(cx, cy);
+    }
+    function hide() {
       tip.style.display = "none";
-      readout.innerHTML = defaultReadout;
+      readout.textContent = defaultReadout;
+    }
+    el.addEventListener("mouseenter", function(e) { show(e.clientX, e.clientY); });
+    el.addEventListener("mousemove", function(e) { positionTip(e.clientX, e.clientY); });
+    el.addEventListener("mouseleave", hide);
+    el.addEventListener("focus", function() {
+      const r = el.getBoundingClientRect();
+      show(r.left + r.width / 2, r.top);
     });
+    el.addEventListener("blur", hide);
+    el.addEventListener("click", function(e) { show(e.clientX, e.clientY); });
   });
 })();
 </script>

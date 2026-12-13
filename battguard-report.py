@@ -2,13 +2,16 @@
 import argparse
 import csv
 import datetime as dt
+import fcntl
 import glob
 import html
 import json
 import math
 import os
 import platform
+import re
 import subprocess
+import tempfile
 from pathlib import Path
 
 SYSTEM_CSV = Path("/var/lib/battguard/history.csv")
@@ -71,12 +74,17 @@ def find_battery():
 def is_ac_online(bat_path):
     ps_root = Path("/sys/class/power_supply")
     if ps_root.is_dir():
+        found_ac = False
         for ps in sorted(ps_root.iterdir()):
             ptype = read_text(ps / "type")
             if ptype in ("Mains", "USB", "USB_PD"):
                 online = read_text(ps / "online")
                 if online in ("0", "1"):
-                    return online == "1"
+                    found_ac = True
+                    if online == "1":
+                        return True
+        if found_ac:
+            return False
     if bat_path:
         return read_text(bat_path / "status") != "Discharging"
     return True
@@ -186,15 +194,25 @@ def read_live_snapshot(event="snapshot"):
 
     e_full_uwh = read_float(bat / "energy_full")
     e_design_uwh = read_float(bat / "energy_full_design")
-    if e_full_uwh and e_design_uwh:
-        full_mwh = round(e_full_uwh / 1000.0, 1)
-        design_mwh = round(e_design_uwh / 1000.0, 1)
+    if e_full_uwh or e_design_uwh:
+        full_mwh = round(e_full_uwh / 1000.0, 1) if e_full_uwh else None
+        design_mwh = round(e_design_uwh / 1000.0, 1) if e_design_uwh else None
     else:
         c_full_uah = read_float(bat / "charge_full")
         c_design_uah = read_float(bat / "charge_full_design")
         v_ref = read_float(bat / "voltage_min_design") or voltage_uv or 11550000.0
         full_mwh = round((c_full_uah * v_ref) / 1e9, 1) if c_full_uah else None
         design_mwh = round((c_design_uah * v_ref) / 1e9, 1) if c_design_uah else None
+
+    if cap_pct is None:
+        e_now = read_float(bat / "energy_now")
+        if e_now is not None and e_full_uwh and e_full_uwh > 0:
+            cap_pct = max(0.0, min(100.0, (e_now / e_full_uwh) * 100.0))
+        else:
+            c_now = read_float(bat / "charge_now")
+            c_full = read_float(bat / "charge_full")
+            if c_now is not None and c_full and c_full > 0:
+                cap_pct = max(0.0, min(100.0, (c_now / c_full) * 100.0))
 
     health_pct = None
     if full_mwh and design_mwh and design_mwh > 0:
@@ -246,13 +264,19 @@ def read_live_snapshot(event="snapshot"):
 
 def append_csv(path: Path, snap: dict):
     path.parent.mkdir(parents=True, exist_ok=True)
-    new_file = not path.is_file() or path.stat().st_size == 0
     row = {k: ("" if snap.get(k) is None else snap.get(k)) for k in CSV_FIELDS}
-    with path.open("a", newline="", encoding="utf-8") as fh:
-        writer = csv.DictWriter(fh, fieldnames=CSV_FIELDS)
-        if new_file:
-            writer.writeheader()
-        writer.writerow(row)
+    with path.open("a+", newline="", encoding="utf-8") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            fh.seek(0, os.SEEK_END)
+            new_file = fh.tell() == 0
+            writer = csv.DictWriter(fh, fieldnames=CSV_FIELDS)
+            if new_file:
+                writer.writeheader()
+            writer.writerow(row)
+            fh.flush()
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
     try:
         os.chmod(path, 0o644)
     except OSError:
@@ -302,9 +326,9 @@ def load_history():
                         "power_mw": parse_opt_float(raw.get("power_mw")),
                         "voltage_mv": parse_opt_float(raw.get("voltage_mv")),
                     }
-        except OSError:
+        except (OSError, csv.Error, UnicodeDecodeError):
             continue
-    return [merged[k] for k in sorted(merged.keys())]
+    return sorted(merged.values(), key=lambda r: r["dt"])
 
 
 def load_upower_recent(hours=168):
@@ -312,7 +336,9 @@ def load_upower_recent(hours=168):
     upower_dir = Path("/var/lib/upower")
     if not upower_dir.is_dir():
         return []
-    files = sorted(upower_dir.glob("history-charge-*.dat"), key=lambda f: f.stat().st_mtime, reverse=True)
+    skip_tokens = ("hidpp", "mouse", "keyboard", "headset", "gamepad", "phone", "tablet")
+    all_files = sorted(upower_dir.glob("history-charge-*.dat"), key=lambda f: f.stat().st_mtime, reverse=True)
+    files = [f for f in all_files if not any(tok in f.name.lower() for tok in skip_tokens)]
     for fpath in files:
         pts = []
         try:
@@ -323,18 +349,19 @@ def load_upower_recent(hours=168):
                 try:
                     ts = float(parts[0])
                     val = float(parts[1])
-                except ValueError:
+                    d_obj = dt.datetime.fromtimestamp(ts)
+                except (ValueError, OverflowError, OSError):
                     continue
                 if ts < cutoff or not (0.0 <= val <= 100.0):
                     continue
-                pts.append((dt.datetime.fromtimestamp(ts), val, parts[2].strip().lower()))
+                pts.append((d_obj, val, parts[2].strip().lower()))
         except OSError:
             continue
         if len(pts) >= 2:
             pts.sort(key=lambda x: x[0])
             if len(pts) > 180:
-                step = len(pts) / 180.0
-                pts = [pts[int(i * step)] for i in range(180)]
+                last_idx = len(pts) - 1
+                pts = [pts[min(last_idx, round(i * last_idx / 179.0))] for i in range(180)]
             return pts
     return []
 
@@ -360,6 +387,8 @@ def compute_monthly(rows):
         ]
         avg_h = round(sum(healths) / len(healths), 1) if healths else None
         delta_h = round(avg_h - prev_health, 1) if (avg_h is not None and prev_health is not None) else None
+        if delta_h is not None and abs(delta_h) < 0.05:
+            delta_h = 0.0
         if avg_h is not None:
             prev_health = avg_h
         summary.append(
@@ -440,6 +469,8 @@ def compute_forecast(daily):
 
 
 def nice_axis_scale(max_val: float):
+    if max_val <= 0:
+        max_val = 10.0
     for step in (5, 10, 20, 25, 50, 100):
         top = math.ceil(max_val / step) * step
         ticks = int(top / step)
@@ -476,9 +507,10 @@ def svg_capacity_chart(daily, design_mwh):
     design_svg = ""
     if design_wh:
         yd = y_pos(design_wh)
+        label_y = yd + 13.0 if yd < pad_t + 14.0 else yd - 5.0
         design_svg = (
             f'<line x1="{pad_l}" y1="{yd:.1f}" x2="{w - pad_r}" y2="{yd:.1f}" class="design-line" />'
-            f'<text x="{w - pad_r}" y="{yd - 5:.1f}" text-anchor="end" class="design-label">Design {design_wh:.1f} Wh</text>'
+            f'<text x="{w - pad_r}" y="{label_y:.1f}" text-anchor="end" class="design-label">Design {design_wh:.1f} Wh</text>'
         )
 
     coords = []
@@ -490,25 +522,28 @@ def svg_capacity_chart(daily, design_mwh):
 
     if n == 1:
         xp, yp, day, health, wh = coords[0]
+        tip = html.escape(f"{day} · {wh:.1f} Wh ({health:.1f}% health)", quote=True)
         path_svg = (
             f'<line x1="{pad_l}" y1="{yp:.1f}" x2="{w - pad_r}" y2="{yp:.1f}" class="series-line-muted" />'
-            f'<circle cx="{xp:.1f}" cy="{yp:.1f}" r="5" class="series-dot" data-target="cap-readout" '
-            f'data-tip="{day} · {wh:.1f} Wh ({health:.1f}% health)" />'
-            f'<text x="{xp:.1f}" y="{h - 8}" text-anchor="middle" class="axis-label">{day}</text>'
+            f'<circle cx="{xp:.1f}" cy="{yp:.1f}" r="5" class="series-dot" tabindex="0" data-target="cap-readout" '
+            f'data-tip="{tip}" />'
+            f'<text x="{xp:.1f}" y="{h - 8}" text-anchor="middle" class="axis-label">{html.escape(day)}</text>'
         )
     else:
         pts_str = " ".join(f"{x:.1f},{y:.1f}" for x, y, _, _, _ in coords)
         area_str = f"{coords[0][0]:.1f},{pad_t + ch:.1f} {pts_str} {coords[-1][0]:.1f},{pad_t + ch:.1f}"
         dots = [
-            f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3.5" class="series-dot" data-target="cap-readout" '
-            f'data-tip="{day} · {wh:.1f} Wh ({health:.1f}% health)" />'
+            f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3.5" class="series-dot" tabindex="0" data-target="cap-readout" '
+            f'data-tip="{html.escape(f"{day} · {wh:.1f} Wh ({health:.1f}% health)", quote=True)}" />'
             for x, y, day, health, wh in coords
         ]
         label_idxs = sorted({0, n // 2, n - 1})
-        xlabels = [
-            f'<text x="{coords[idx][0]:.1f}" y="{h - 8}" text-anchor="middle" class="axis-label">{coords[idx][2]}</text>'
-            for idx in label_idxs
-        ]
+        xlabels = []
+        for idx in label_idxs:
+            anchor = "start" if idx == 0 else ("end" if idx == n - 1 else "middle")
+            xlabels.append(
+                f'<text x="{coords[idx][0]:.1f}" y="{h - 8}" text-anchor="{anchor}" class="axis-label">{html.escape(coords[idx][2])}</text>'
+            )
         path_svg = (
             f'<polygon points="{area_str}" class="series-area" />'
             f'<polyline points="{pts_str}" class="series-line" />'
@@ -578,16 +613,20 @@ def svg_recent_chart(upower_pts, rows):
     pts_str = " ".join(f"{x_pos(d):.1f},{y_pos(v):.1f}" for d, v, _ in series)
     step = max(1, len(series) // 45)
     dots = [
-        f'<circle cx="{x_pos(d):.1f}" cy="{y_pos(v):.1f}" r="3.2" class="series-dot-thin" data-target="rec-readout" '
-        f'data-tip="{d.strftime("%b %d %H:%M")} · {v:.0f}% ({st})" />'
+        f'<circle cx="{x_pos(d):.1f}" cy="{y_pos(v):.1f}" r="3.2" class="series-dot-thin" tabindex="0" data-target="rec-readout" '
+        f'data-tip="{html.escape(f"{d.strftime("%b %d %H:%M")} · {v:.0f}% ({st})", quote=True)}" />'
         for d, v, st in series[::step]
     ]
 
+    t_start = series[0][0].strftime("%b %d %H:%M")
+    t_mid = series[len(series) // 2][0].strftime("%b %d %H:%M")
+    t_end = series[-1][0].strftime("%b %d %H:%M")
     xlabels = [
-        f'<text x="{pad_l}" y="{h - 8}" text-anchor="start" class="axis-label">{series[0][0].strftime("%b %d %H:%M")}</text>',
-        f'<text x="{pad_l + cw / 2:.1f}" y="{h - 8}" text-anchor="middle" class="axis-label">{series[len(series)//2][0].strftime("%b %d %H:%M")}</text>',
-        f'<text x="{w - pad_r}" y="{h - 8}" text-anchor="end" class="axis-label">{series[-1][0].strftime("%b %d %H:%M")}</text>',
+        f'<text x="{pad_l}" y="{h - 8}" text-anchor="start" class="axis-label">{t_start}</text>',
     ]
+    if len(series) >= 3 and t_mid not in (t_start, t_end):
+        xlabels.append(f'<text x="{pad_l + cw / 2:.1f}" y="{h - 8}" text-anchor="middle" class="axis-label">{t_mid}</text>')
+    xlabels.append(f'<text x="{w - pad_r}" y="{h - 8}" text-anchor="end" class="axis-label">{t_end}</text>')
 
     svg = (
         f'<svg viewBox="0 0 {w} {h}" class="chart-svg" role="img" aria-label="Recent battery charge percentage">'
@@ -625,19 +664,20 @@ def build_capacity_bar(full_wh, design_wh, health_pct, tone):
     )
 
 
+def format_hm(hours: float):
+    total_mins = max(0, int(round(hours * 60.0)))
+    return divmod(total_mins, 60)
+
+
 def estimate_runtime_text(snap, full_wh):
     if not full_wh:
         return "Runtime estimate unavailable"
     cap_pct = snap["capacity_pct"] if snap["capacity_pct"] is not None else 100.0
     rem_wh = full_wh * (cap_pct / 100.0)
     if snap["ac_online"] == 0 and snap["power_mw"] and snap["power_mw"] > 1000:
-        hrs = rem_wh / (snap["power_mw"] / 1000.0)
-        h_i = int(hrs)
-        m_i = int(round((hrs - h_i) * 60))
+        h_i, m_i = format_hm(rem_wh / (snap["power_mw"] / 1000.0))
         return f"~{h_i}h {m_i:02d}m remaining at {snap['power_mw']/1000.0:.1f} W"
-    light_hrs = full_wh / 12.0
-    h_i = int(light_hrs)
-    m_i = int(round((light_hrs - h_i) * 60))
+    h_i, m_i = format_hm(full_wh / 12.0)
     return f"~{h_i}h {m_i:02d}m est. full charge @ 12 W light load"
 
 
@@ -680,12 +720,12 @@ def build_monthly_table(monthly):
             "</tr>"
         )
     return (
-        "<table><thead><tr>"
+        '<div class="table-wrap"><table><thead><tr>'
         "<th>Month</th><th class='num'>Avg Health</th><th class='num'>MoM Change</th>"
         "<th class='num'>Full Capacity</th><th class='num'>Logged States</th><th class='num'>Avg Battery Draw</th>"
         "</tr></thead><tbody>"
         + "".join(rows_html)
-        + "</tbody></table>"
+        + "</tbody></table></div>"
     )
 
 
@@ -703,11 +743,11 @@ def build_drops_table(drops):
             "</tr>"
         )
     return (
-        "<table><thead><tr>"
+        '<div class="table-wrap"><table><thead><tr>'
         "<th>Date</th><th class='num'>Health Shift</th><th class='num'>Loss</th><th>Context</th>"
         "</tr></thead><tbody>"
         + "".join(rows_html)
-        + "</tbody></table>"
+        + "</tbody></table></div>"
     )
 
 
@@ -729,12 +769,12 @@ def build_events_table(rows):
             "</tr>"
         )
     return (
-        "<table><thead><tr>"
+        '<div class="table-wrap"><table><thead><tr>'
         "<th>Timestamp</th><th>Event</th><th>Power</th>"
         "<th class='num'>Charge</th><th class='num'>Health</th><th class='num'>Draw</th>"
         "</tr></thead><tbody>"
         + "".join(rows_html)
-        + "</tbody></table>"
+        + "</tbody></table></div>"
     )
 
 
@@ -784,7 +824,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     -webkit-font-smoothing: antialiased;
   }
   .mono {
-    font-family: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+    font-family: ui-monospace, "JetBrains Mono", "Cascadia Mono", "SFMono-Regular", Menlo, Consolas, monospace;
     font-variant-numeric: tabular-nums;
   }
   .sheet {
@@ -797,6 +837,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     display: flex;
     justify-content: space-between;
     align-items: flex-start;
+    flex-wrap: wrap;
     gap: 16px;
     padding: 26px 32px 20px;
     border-bottom: 1px solid var(--line);
@@ -834,6 +875,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     cursor: pointer;
   }
   button.ctrl:hover { border-color: var(--ink); }
+  button.ctrl:focus-visible, [data-tip]:focus-visible { outline: 2px solid var(--series); outline-offset: 2px; }
   .status-strip {
     display: flex;
     justify-content: space-between;
@@ -906,7 +948,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     display: flex;
     justify-content: space-between;
     align-items: baseline;
-    gap: 12px;
+    flex-wrap: wrap;
+    gap: 6px 12px;
     margin-bottom: 14px;
   }
   h2 {
@@ -921,6 +964,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   .cap-meter-head, .cap-meter-foot {
     display: flex;
     justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px 12px;
     font-size: 12px;
     color: var(--muted);
   }
@@ -988,11 +1033,14 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   .spec-item {
     display: flex;
     justify-content: space-between;
+    gap: 12px;
     padding: 6px 0;
     border-bottom: 1px solid var(--line);
     font-size: 13px;
   }
+  .spec-item span:last-child { text-align: right; word-break: break-word; }
   .spec-k { color: var(--muted); }
+  .table-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th {
     text-align: left;
@@ -1021,6 +1069,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     border-top: 1px solid var(--line);
     display: flex;
     justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 16px;
     font-size: 12px;
     color: var(--muted);
   }
@@ -1028,13 +1078,34 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     .sheet { margin: 0; border: none; }
     .masthead, .status-strip, section, .foot { padding-left: 18px; padding-right: 18px; }
     .kpis { grid-template-columns: repeat(2, 1fr); }
-    .kpi { border-bottom: 1px solid var(--line); }
+    .kpi { min-width: 0; padding: 16px; border-bottom: 1px solid var(--line); }
+    .kpi:nth-child(2n) { border-right: none; }
+    .kpi:nth-last-child(-n+2) { border-bottom: none; }
+    .kpi-value { font-size: 22px; white-space: normal; overflow-wrap: anywhere; }
+    .kpi-value.compact { font-size: 17px; }
     .spec-grid { grid-template-columns: 1fr; }
   }
   @media print {
-    body { background: #fff; }
+    :root, [data-theme="dark"] {
+      --bg: #ffffff;
+      --surface: #ffffff;
+      --ink: #141413;
+      --muted: #52524e;
+      --line: #d4d4ce;
+      --line-strong: #b0b0a8;
+      --good: #1f6f43;
+      --warn: #855800;
+      --bad: #b42318;
+      --series: #1d4ed8;
+      --series-fill: rgba(29, 78, 216, 0.08);
+      --discharge: rgba(154, 103, 0, 0.09);
+    }
+    body { background: #fff; color: #141413; }
     .sheet { margin: 0; border: none; max-width: none; }
-    .actions { display: none; }
+    .actions, .tooltip { display: none !important; }
+    section, .kpis, .cap-meter, .forecast-bar, .chart-wrap, tr { break-inside: avoid; page-break-inside: avoid; }
+    thead { display: table-header-group; }
+    .cap-fill, .discharge-band { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   }
 </style>
 </head>
@@ -1145,6 +1216,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   function applyTheme(t) {
     root.setAttribute("data-theme", t);
     btn.textContent = t === "dark" ? "Light mode" : "Dark mode";
+    btn.setAttribute("aria-pressed", t === "dark" ? "true" : "false");
   }
   applyTheme(saved || (prefersDark ? "dark" : "light"));
   btn.addEventListener("click", function() {
@@ -1154,24 +1226,38 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   });
   const tip = document.getElementById("tip");
   const defaults = {};
+  function positionTip(x, y) {
+    const tw = tip.offsetWidth || 180;
+    const th = tip.offsetHeight || 28;
+    const left = Math.max(8, Math.min(x + 12, window.innerWidth - tw - 8));
+    const top = (y - th - 10 < 8) ? Math.min(y + 14, window.innerHeight - th - 8) : (y - th - 10);
+    tip.style.left = left + "px";
+    tip.style.top = Math.max(8, top) + "px";
+  }
   document.querySelectorAll("[data-tip]").forEach(function(el) {
     const tid = el.getAttribute("data-target");
     const target = tid ? document.getElementById(tid) : null;
     if (target && !(tid in defaults)) defaults[tid] = target.textContent;
-    el.addEventListener("mouseenter", function() {
+    function show(cx, cy) {
       const txt = el.getAttribute("data-tip");
       tip.textContent = txt;
       tip.style.display = "block";
       if (target) target.textContent = txt;
-    });
-    el.addEventListener("mousemove", function(e) {
-      tip.style.left = Math.min(e.clientX + 12, window.innerWidth - 260) + "px";
-      tip.style.top = (e.clientY - 30) + "px";
-    });
-    el.addEventListener("mouseleave", function() {
+      if (typeof cx === "number") positionTip(cx, cy);
+    }
+    function hide() {
       tip.style.display = "none";
       if (target && tid in defaults) target.textContent = defaults[tid];
+    }
+    el.addEventListener("mouseenter", function(e) { show(e.clientX, e.clientY); });
+    el.addEventListener("mousemove", function(e) { positionTip(e.clientX, e.clientY); });
+    el.addEventListener("mouseleave", hide);
+    el.addEventListener("focus", function() {
+      const r = el.getBoundingClientRect();
+      show(r.left + r.width / 2, r.top);
     });
+    el.addEventListener("blur", hide);
+    el.addEventListener("click", function(e) { show(e.clientX, e.clientY); });
   });
 })();
 </script>
@@ -1232,6 +1318,7 @@ def generate_report(out_path: Path):
     draw_volt = f"{fmt_num(draw_w, ' W', 1)} / {fmt_num(volt_v, ' V', 2)}"
     power_state = f"{'AC Connected' if snap['ac_online'] else 'On Battery'} · {snap['status']}"
     log_path = short_home_path(SYSTEM_CSV if SYSTEM_CSV.is_file() else USER_CSV)
+    wear_str = (f"-{wear_pct:.1f}%" if wear_pct > 0 else "0.0%") if wear_pct is not None else "—"
 
     meta = snap["meta"]
     replacements = {
@@ -1248,7 +1335,7 @@ def generate_report(out_path: Path):
         "__FULL_DESIGN_WH__": f"{fmt_num(full_wh, '', 1)} / {fmt_num(design_wh, ' Wh', 1)}",
         "__CHARGE_VAL__": fmt_num(snap["capacity_pct"], "%", 0),
         "__POWER_STATE__": html.escape(power_state),
-        "__WEAR_VAL__": f"-{wear_pct:.1f}%" if wear_pct is not None else "—",
+        "__WEAR_VAL__": wear_str,
         "__LOST_WH__": f"{lost_wh:.1f} Wh lost" if lost_wh is not None else "—",
         "__CYCLES__": str(snap["cycle_count"]) if snap["cycle_count"] is not None else "N/A",
         "__CHARGE_LIMIT__": html.escape(meta["charge_limit"]),
@@ -1272,12 +1359,20 @@ def generate_report(out_path: Path):
         "__LOG_PATH__": html.escape(log_path),
     }
 
-    page = HTML_TEMPLATE
-    for key, val in replacements.items():
-        page = page.replace(key, val)
+    pattern = re.compile("|".join(re.escape(k) for k in replacements))
+    page = pattern.sub(lambda m: replacements[m.group(0)], HTML_TEMPLATE)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(page, encoding="utf-8")
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=str(out_path.parent), prefix=".battguard-", suffix=".tmp", delete=False
+    ) as tmp:
+        tmp.write(page)
+        tmp_path = Path(tmp.name)
+    try:
+        os.chmod(tmp_path, 0o644)
+    except OSError:
+        pass
+    os.replace(tmp_path, out_path)
     return out_path, snap
 
 
@@ -1307,12 +1402,15 @@ def main():
     print(f"Open:    {uri}")
 
     if args.open:
-        subprocess.Popen(
-            ["xdg-open", str(out_path.resolve())],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
+        try:
+            subprocess.Popen(
+                ["xdg-open", str(out_path.resolve())],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            print(f"Could not launch browser automatically ({exc}). Open: {uri}")
 
 
 if __name__ == "__main__":
