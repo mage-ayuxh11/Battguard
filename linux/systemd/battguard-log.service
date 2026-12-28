@@ -1,0 +1,6 @@
+[Unit]
+Description=BattGuard Daily Battery Health Snapshot
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/battguard/report.py --log daily

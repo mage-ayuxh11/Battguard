@@ -1,0 +1,11 @@
+[Unit]
+Description=BattGuard Battery-Only Game Watcher
+After=graphical.target
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/battguard-watch
+Restart=no
+Nice=19
+IOSchedulingClass=idle
+[Install]
+WantedBy=multi-user.target

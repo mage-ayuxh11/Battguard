@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+set -u
+
+FORCE=0
+if [ "${1:-}" = "--force" ]; then
+    FORCE=1
+    shift
+fi
+
+if [ "$#" -eq 0 ]; then
+    echo "Usage: battguard-run [--force] <command>"
+    exit 1
+fi
+
+BAT_PATH=""
+for bat in /sys/class/power_supply/BAT* /sys/class/power_supply/macsmc-battery; do
+    if [ -d "$bat" ]; then
+        BAT_PATH="$bat"
+        break
+    fi
+done
+if [ -z "$BAT_PATH" ]; then
+    for ps in /sys/class/power_supply/*; do
+        [ -d "$ps" ] || continue
+        if [ "$(cat "$ps/type" 2>/dev/null || true)" = "Battery" ]; then
+            BAT_PATH="$ps"
+            break
+        fi
+    done
+fi
+
+# Desktop PC or no battery detected: always allow launch
+if [ -z "$BAT_PATH" ] || [ "$FORCE" -eq 1 ]; then
+    exec "$@"
+fi
+
+STATUS=$(cat "$BAT_PATH/status" 2>/dev/null || echo "Unknown")
+ON_BATT=0
+if [ "$STATUS" = "Discharging" ]; then
+    ON_BATT=1
+else
+    FOUND_AC=0
+    AC_ONLINE=0
+    for ps in /sys/class/power_supply/*; do
+        [ -f "$ps/online" ] || continue
+        ptype=$(cat "$ps/type" 2>/dev/null || true)
+        if [ "$ptype" = "Mains" ] || [ "$ptype" = "USB" ] || [ "$ptype" = "USB_PD" ]; then
+            FOUND_AC=1
+            if [ "$(cat "$ps/online" 2>/dev/null || echo 0)" = "1" ]; then
+                AC_ONLINE=1
+                break
+            fi
+        fi
+    done
+    [ "$FOUND_AC" -eq 1 ] && [ "$AC_ONLINE" -eq 0 ] && ON_BATT=1
+fi
+
+if [ "$ON_BATT" -eq 1 ]; then
+    MSG="AC Charger is UNPLUGGED! Plug in your power adapter first to prevent battery wear and voltage drops.
+
+Do you want to play on battery anyway?"
+    ALLOW=0
+    PROMPTED=0
+    if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+        if command -v kdialog >/dev/null 2>&1; then
+            PROMPTED=1
+            kdialog --title "BattGuard: On Battery" --warningyesno "$MSG" --yes-label "Play on Battery Anyway" --no-label "Cancel (Plug In)" >/dev/null 2>&1 && ALLOW=1
+        elif command -v zenity >/dev/null 2>&1; then
+            PROMPTED=1
+            zenity --question --modal --title="BattGuard: On Battery" --text="$MSG" --ok-label="Play on Battery Anyway" --cancel-label="Cancel (Plug In)" --default-cancel >/dev/null 2>&1 && ALLOW=1
+        elif command -v notify-send >/dev/null 2>&1; then
+            notify-send -u critical -i battery-caution "BattGuard: Launch Blocked" "Charger unplugged! Use 'battguard-run --force <cmd>' to play on battery." 2>/dev/null || true
+        fi
+    fi
+    if [ "$PROMPTED" -eq 0 ] && [ -t 0 ]; then
+        printf "[BattGuard] Charger unplugged. Play on battery anyway? [y/N]: " >&2
+        read -r ANS
+        case "$ANS" in [yY]|[yY][eE][sS]) ALLOW=1 ;; esac
+    fi
+    if [ "$ALLOW" -eq 0 ]; then
+        echo "[BattGuard] Launch cancelled while on battery." >&2
+        exit 1
+    fi
+fi
+
+exec "$@"

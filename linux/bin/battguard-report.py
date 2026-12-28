@@ -58,8 +58,7 @@ def short_home_path(path: Path) -> str:
         return str(path)
 
 
-def find_battery():
-    ps_root = Path("/sys/class/power_supply")
+def find_battery(ps_root: Path = Path("/sys/class/power_supply")):
     if not ps_root.is_dir():
         return None
     for candidate in sorted(ps_root.iterdir()):
@@ -71,8 +70,7 @@ def find_battery():
     return None
 
 
-def is_ac_online(bat_path):
-    ps_root = Path("/sys/class/power_supply")
+def is_ac_online(bat_path, ps_root: Path = Path("/sys/class/power_supply")):
     if ps_root.is_dir():
         found_ac = False
         for ps in sorted(ps_root.iterdir()):
@@ -90,7 +88,7 @@ def is_ac_online(bat_path):
     return True
 
 
-def read_charge_limit(bat_path):
+def read_charge_limit(bat_path, vendor_path: Path = Path("/sys/class/dmi/id/sys_vendor")):
     if not bat_path:
         return "N/A", "No battery sensor"
     for name in ("charge_control_end_threshold", "charge_stop_threshold"):
@@ -100,7 +98,7 @@ def read_charge_limit(bat_path):
     for path in glob.glob("/sys/bus/platform/drivers/ideapad_acpi/*/conservation_mode"):
         if read_text(Path(path)) == "1":
             return "60% Cap", "Conservation mode"
-    vendor = read_text(Path("/sys/class/dmi/id/sys_vendor"))
+    vendor = read_text(vendor_path)
     if "HP" in vendor or "Hewlett" in vendor:
         return "BIOS Managed", "HP firmware care"
     return "Uncapped", "Charging to 100%"
@@ -443,29 +441,39 @@ def detect_degradation_events(rows):
 
 
 def compute_forecast(daily):
+    caveat = "Note: BMS recalibration and ambient temperature can shift readings by 2–5%."
     if len(daily) < 2:
-        return "Baseline captured today. Plug/unplug events and daily checks will build your degradation curve automatically."
+        return (
+            "Baseline captured today. Plug/unplug events and daily checks will build your degradation curve automatically. "
+            + caveat
+        )
     d0 = dt.datetime.strptime(daily[0][0], "%Y-%m-%d")
     xs = [(dt.datetime.strptime(d[0], "%Y-%m-%d") - d0).days for d in daily]
     ys = [d[1] for d in daily]
     span = xs[-1] - xs[0]
-    if span < 3:
-        return f"Tracking active since {daily[0][0]} ({len(daily)} days logged). Need 4+ days to project monthly wear."
+    if span < 30:
+        return (
+            f"Tracking active since {daily[0][0]} ({span} day(s) span, {len(daily)} logged). "
+            f"Linear wear projection unlocks after 30+ days of data. {caveat}"
+        )
     n = len(xs)
     mx = sum(xs) / n
     my = sum(ys) / n
     denom = sum((x - mx) ** 2 for x in xs)
     if denom == 0:
-        return "Full-charge capacity has remained steady across recorded days."
+        return f"Full-charge capacity has remained steady across {span} recorded days. {caveat}"
     slope_per_day = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / denom
     per_month = slope_per_day * 30.0
     cur_h = ys[-1]
     if slope_per_day >= -0.002:
-        return f"Stable ({per_month:+.1f}% / month over {span} days). No measurable wear trend."
+        return f"Stable ({per_month:+.1f}% / month over {span} days). No measurable wear trend. {caveat}"
     if cur_h <= 70.0:
-        return f"Losing ~{abs(per_month):.1f}% / month; already below the 70% replacement threshold."
+        return f"Losing ~{abs(per_month):.1f}% / month over {span} days; already below the 70% replacement threshold. {caveat}"
     months_to_70 = (cur_h - 70.0) / abs(per_month)
-    return f"Degrading ~{abs(per_month):.1f}% / month over {span} days — projected to hit 70% in ~{months_to_70:.1f} months."
+    return (
+        f"Degrading ~{abs(per_month):.1f}% / month over {span} days — projected to hit 70% in ~{months_to_70:.1f} months. "
+        + caveat
+    )
 
 
 def nice_axis_scale(max_val: float):
@@ -819,7 +827,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     background: var(--bg);
     color: var(--ink);
     font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
-    font-size: 14px;
+    font-size: 15px;
     line-height: 1.5;
     -webkit-font-smoothing: antialiased;
   }
@@ -828,7 +836,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     font-variant-numeric: tabular-nums;
   }
   .sheet {
-    max-width: 960px;
+    max-width: 1080px;
     margin: 28px auto 64px;
     background: var(--surface);
     border: 1px solid var(--line);
@@ -843,7 +851,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     border-bottom: 1px solid var(--line);
   }
   .eyebrow {
-    font-size: 11px;
+    font-size: 13px;
     letter-spacing: 0.12em;
     text-transform: uppercase;
     color: var(--muted);
@@ -858,7 +866,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   .submeta {
     margin-top: 6px;
     color: var(--muted);
-    font-size: 12px;
+    font-size: 13px;
   }
   .actions {
     display: flex;
@@ -870,7 +878,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     color: var(--ink);
     border: 1px solid var(--line-strong);
     padding: 6px 12px;
-    font-size: 12px;
+    font-size: 13px;
     font-family: inherit;
     cursor: pointer;
   }
@@ -885,7 +893,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     padding: 10px 32px;
     border-bottom: 1px solid var(--line);
     background: var(--bg);
-    font-size: 12px;
+    font-size: 13px;
     color: var(--muted);
   }
   .status-dot {
@@ -910,7 +918,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   }
   .kpi:last-child { border-right: none; }
   .kpi-label {
-    font-size: 11px;
+    font-size: 13px;
     text-transform: uppercase;
     letter-spacing: 0.08em;
     color: var(--muted);
@@ -926,7 +934,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   .kpi-value.compact { font-size: 20px; padding-top: 4px; }
   .kpi-sub {
     margin-top: 6px;
-    font-size: 12px;
+    font-size: 13px;
     color: var(--muted);
     white-space: nowrap;
     overflow: hidden;
@@ -954,19 +962,19 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   }
   h2 {
     margin: 0;
-    font-size: 12px;
+    font-size: 13px;
     font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.08em;
   }
-  .sec-note { font-size: 12px; color: var(--muted); }
+  .sec-note { font-size: 13px; color: var(--muted); }
   .cap-meter { margin-bottom: 18px; }
   .cap-meter-head, .cap-meter-foot {
     display: flex;
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 4px 12px;
-    font-size: 12px;
+    font-size: 13px;
     color: var(--muted);
   }
   .cap-meter-head strong { color: var(--ink); font-weight: 600; }
@@ -987,21 +995,21 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     background: var(--ink);
     opacity: 0.55;
   }
-  .cap-meter-foot { position: relative; font-size: 11px; }
+  .cap-meter-foot { position: relative; font-size: 13px; }
   .cap-70-label { position: absolute; left: 70%; transform: translateX(-50%); white-space: nowrap; }
   .forecast-bar {
     padding: 9px 14px;
     border-left: 2px solid var(--series);
     background: var(--bg);
-    font-size: 13px;
+    font-size: 14px;
     margin-bottom: 14px;
   }
   .chart-wrap { position: relative; width: 100%; }
   .chart-svg { width: 100%; height: auto; display: block; }
   .grid-line { stroke: var(--line); stroke-width: 1; }
-  .axis-label { fill: var(--muted); font-size: 11px; font-family: ui-monospace, monospace; }
+  .axis-label { fill: var(--muted); font-size: 12px; font-family: ui-monospace, monospace; }
   .design-line { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 4 4; }
-  .design-label { fill: var(--muted); font-size: 11px; font-family: ui-monospace, monospace; }
+  .design-label { fill: var(--muted); font-size: 12px; font-family: ui-monospace, monospace; }
   .series-line { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; }
   .series-line-muted { stroke: var(--series); stroke-width: 1.5; stroke-dasharray: 3 3; opacity: 0.5; }
   .series-area { fill: var(--series-fill); }
@@ -1013,7 +1021,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     border-left: 2px solid var(--line-strong);
     background: var(--bg);
     color: var(--muted);
-    font-size: 13px;
+    font-size: 14px;
   }
   .tooltip {
     position: fixed;
@@ -1021,7 +1029,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     background: var(--ink);
     color: var(--surface);
     padding: 5px 9px;
-    font-size: 12px;
+    font-size: 13px;
     display: none;
     z-index: 99;
   }
@@ -1036,15 +1044,15 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     gap: 12px;
     padding: 6px 0;
     border-bottom: 1px solid var(--line);
-    font-size: 13px;
+    font-size: 14px;
   }
   .spec-item span:last-child { text-align: right; word-break: break-word; }
   .spec-k { color: var(--muted); }
   .table-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
   th {
     text-align: left;
-    font-size: 11px;
+    font-size: 13px;
     font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.06em;
@@ -1061,7 +1069,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     display: inline-block;
     padding: 1px 6px;
     border: 1px solid var(--line-strong);
-    font-size: 11px;
+    font-size: 13px;
     color: var(--muted);
   }
   .foot {
@@ -1071,7 +1079,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 8px 16px;
-    font-size: 12px;
+    font-size: 13px;
     color: var(--muted);
   }
   @media (max-width: 760px) {

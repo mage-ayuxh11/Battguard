@@ -16,7 +16,7 @@
   "name": "BattGuard",
   "operatingSystem": "Linux, Windows",
   "applicationCategory": "UtilitiesApplication",
-  "softwareVersion": "1.1.0",
+  "softwareVersion": "2.0.0",
   "license": "https://opensource.org/licenses/MIT",
   "url": "https://mage-ayuxh11.github.io/Battguard/",
   "downloadUrl": "https://github.com/mage-ayuxh11/Battguard/releases",
@@ -385,7 +385,7 @@
 <div class="tooltip mono" id="tip"></div>
 <main class="sheet">
   <header class="topbar">
-    <div class="brand mono">BattGuard <span>/ v1.1.0</span></div>
+    <div class="brand mono">BattGuard <span>/ v2.0.0</span></div>
     <nav class="nav mono">
       <a href="#report">Report</a>
       <a href="#architecture">Architecture</a>
@@ -399,7 +399,7 @@
     <div class="eyebrow mono">Linux &amp; Windows &middot; Event-Driven Battery Utility</div>
     <h1>Protect your laptop battery from unplugged gaming and track real wear over time.</h1>
     <p class="lead">
-      BattGuard stays completely inactive on AC power (0% CPU, 0% RAM). The instant you unplug, it caps thermal load, watches for games launched on battery, and logs capacity history for offline HTML diagnostics.
+      0% CPU/RAM on AC power; lightweight 3s watcher only while unplugged. The instant you switch to battery, BattGuard caps thermal load (optional via <code>--game-guard-only</code>), guards against unplugged gaming, and logs capacity history for offline HTML diagnostics.
     </p>
 
     <div class="install-box">
@@ -411,11 +411,11 @@
         <button class="ctrl mono" id="copyBtn" type="button">Copy</button>
       </div>
       <div class="install-cmd-row">
-        <span class="install-cmd mono" id="cmdText">curl -fsSL https://raw.githubusercontent.com/mage-ayuxh11/Battguard/main/install.sh | sudo bash</span>
+        <span class="install-cmd mono" id="cmdText">curl -fsSL https://raw.githubusercontent.com/mage-ayuxh11/Battguard/v2.0.0/install.sh | sudo bash</span>
       </div>
       <div class="install-note mono" id="cmdNote">
-        <span>Installs CLI, udev AC/DC hook, daily snapshot timer, and battguard report.</span>
-        <a href="https://github.com/mage-ayuxh11/Battguard/releases">Releases &amp; .bat installer &rarr;</a>
+        <span>Pinned to v2.0.0 with SHA256SUMS verification. Add <code>-s -- --game-guard-only</code> alongside TLP/tuned.</span>
+        <a href="https://github.com/mage-ayuxh11/Battguard/releases/tag/v2.0.0">v2.0.0 Release &amp; .bat installer &rarr;</a>
       </div>
     </div>
   </section>
@@ -523,13 +523,13 @@
         </tr>
         <tr>
           <td><strong>Game-on-Battery Guard</strong></td>
-          <td>Starts <code>battguard-watch.service</code> only while unplugged; detects Steam (<code>AppId=</code>), Wine/Proton <code>.exe</code> games (Heroic/Lutris), and custom entries.</td>
-          <td>Battery-only watcher checks active game processes (launcher dirs + <code>games.txt</code>) and prompts to close or continue for light titles.</td>
+          <td>Starts <code>battguard-watch.service</code> (3s <code>/proc</code> poll) only while unplugged; detects Steam (<code>AppId=</code>), Wine/Proton/Nadare <code>.exe</code> games with flags, and <code>/proc/&lt;pid&gt;/exe</code>.</td>
+          <td>Battery-only watcher (<code>-RunLevel Limited</code>, 3s poll) checks active game processes and shows a centered topmost prompt.</td>
         </tr>
         <tr>
           <td><strong>Thermal &amp; Boost Cap</strong></td>
-          <td>Switches to <code>power-saver</code> and disables CPU Turbo Boost on battery; restores performance/balanced + Turbo Boost on AC.</td>
-          <td>Caps DC processor max state at 80% and disables DC Turbo Boost via <code>powercfg</code>.</td>
+          <td>Switches to <code>power-saver</code> and disables CPU Turbo Boost on battery (skipped in <code>--game-guard-only</code> mode for TLP/tuned coexistence).</td>
+          <td>Snapshots original DC values to <code>power-backup.json</code>, caps DC CPU at 80% and disables DC Turbo Boost; restores prior settings on uninstall.</td>
         </tr>
         <tr>
           <td><strong>Charge Limit</strong></td>
@@ -618,12 +618,12 @@
 
   const cmds = {
     linux: {
-      cmd: "curl -fsSL https://raw.githubusercontent.com/mage-ayuxh11/Battguard/main/install.sh | sudo bash",
-      note: "Installs CLI, udev AC/DC hook, daily snapshot timer, and battguard report."
+      cmd: "curl -fsSL https://raw.githubusercontent.com/mage-ayuxh11/Battguard/v2.0.0/install.sh | sudo bash",
+      note: "Pinned to v2.0.0 with SHA256SUMS verification. Add -s -- --game-guard-only alongside TLP/tuned."
     },
     windows: {
-      cmd: "irm https://raw.githubusercontent.com/mage-ayuxh11/Battguard/main/install.ps1 | iex",
-      note: "Run in Admin PowerShell — or download Install-BattGuard.bat from Releases."
+      cmd: "irm https://raw.githubusercontent.com/mage-ayuxh11/Battguard/v2.0.0/install.ps1 | iex",
+      note: "Run in Admin PowerShell (SHA256-verified) — or download unsigned Install-BattGuard.bat from Releases."
     }
   };
   const cmdText = document.getElementById("cmdText");

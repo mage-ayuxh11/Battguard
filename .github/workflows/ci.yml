@@ -1,0 +1,156 @@
+name: CI
+
+on:
+  push:
+    branches: [main, v2-refactor]
+  pull_request:
+
+jobs:
+  ubuntu:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install shellcheck and pytest
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck python3-pytest
+
+      - name: ShellCheck Linux & release scripts
+        run: |
+          shellcheck \
+            install.sh \
+            uninstall.sh \
+            scripts/gen-checksums.sh \
+            linux/bin/battguard \
+            linux/bin/battguard-run \
+            linux/bin/battguard-event
+
+      - name: Python bytecode compile check
+        run: |
+          python3 -m py_compile \
+            linux/bin/battguard-watch \
+            linux/bin/battguard-report.py \
+            tests/test_battguard.py
+
+      - name: Run unit tests (unittest & pytest)
+        run: |
+          python3 -m unittest discover -s tests -v
+          pytest -v
+
+      - name: Verify SHA256SUMS integrity
+        run: bash scripts/gen-checksums.sh --check
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: PowerShell parser syntax check
+        shell: pwsh
+        run: |
+          $files = @(Get-Item install.ps1, uninstall.ps1) + @(Get-ChildItem windows/scripts/*.ps1)
+          foreach ($f in $files) {
+              $tokens = $null
+              $errors = $null
+              [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$tokens, [ref]$errors)
+              if ($errors.Count -gt 0) {
+                  $errors | ForEach-Object { Write-Error "$($f.Name): $($_.Message)" }
+                  exit 1
+              }
+          }
+          Write-Host "Parsed $($files.Count) PowerShell files cleanly."
+
+      - name: Run PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          Install-Module -Name PSScriptAnalyzer -Force -Scope CurrentUser
+          $files = @(Get-Item install.ps1, uninstall.ps1) + @(Get-ChildItem windows/scripts/*.ps1)
+          $results = foreach ($f in $files) {
+              Invoke-ScriptAnalyzer -Path $f.FullName -Severity Error,Warning -ExcludeRule PSAvoidUsingWriteHost
+          }
+          if ($results) {
+              $results | Format-Table -AutoSize
+              exit 1
+          }
+          Write-Host "PSScriptAnalyzer passed with 0 errors/warnings."
+
+      - name: Verify Windows --json schema parity with mock powercfg XML
+        shell: pwsh
+        run: |
+          $mockXml = Join-Path $env:TEMP "mock-powercfg.xml"
+          @'
+          <?xml version="1.0" encoding="utf-8"?>
+          <BatteryReport>
+            <Batteries>
+              <Battery>
+                <Id>BAT0</Id>
+                <Manufacturer>TestMfr</Manufacturer>
+                <Name>TestModel</Name>
+                <Chemistry>LIon</Chemistry>
+                <DesignCapacity>60000</DesignCapacity>
+                <FullChargeCapacity>54000</FullChargeCapacity>
+                <CycleCount>42</CycleCount>
+              </Battery>
+            </Batteries>
+            <History>
+              <HistoryEntry>
+                <LocalStartDate>2026-06-01T00:00:00</LocalStartDate>
+                <FullChargeCapacity>54600</FullChargeCapacity>
+                <DesignCapacity>60000</DesignCapacity>
+                <ActiveAcTime>PT4H</ActiveAcTime>
+                <ActiveDcTime>PT2H</ActiveDcTime>
+              </HistoryEntry>
+              <HistoryEntry>
+                <LocalStartDate>2026-06-15T00:00:00</LocalStartDate>
+                <FullChargeCapacity>54000</FullChargeCapacity>
+                <DesignCapacity>60000</DesignCapacity>
+                <ActiveAcTime>PT5H</ActiveAcTime>
+                <ActiveDcTime>PT1H</ActiveDcTime>
+              </HistoryEntry>
+            </History>
+            <RecentUsage>
+              <UsageEntry>
+                <LocalTimestamp>2026-06-15T10:00:00</LocalTimestamp>
+                <Ac>1</Ac>
+                <ChargeCapacity>48000</ChargeCapacity>
+                <FullChargeCapacity>54000</FullChargeCapacity>
+                <EntryType>Active</EntryType>
+              </UsageEntry>
+              <UsageEntry>
+                <LocalTimestamp>2026-06-15T12:00:00</LocalTimestamp>
+                <Ac>0</Ac>
+                <ChargeCapacity>40000</ChargeCapacity>
+                <FullChargeCapacity>54000</FullChargeCapacity>
+                <EntryType>Active</EntryType>
+              </UsageEntry>
+            </RecentUsage>
+          </BatteryReport>
+          '@ | Set-Content -Path $mockXml -Encoding UTF8
+
+          $env:BATTGUARD_MOCK_XML = $mockXml
+          $winJson = & pwsh -NoProfile -File windows/scripts/battguard-report.ps1 --json | Out-String
+          $winObj = $winJson | ConvertFrom-Json
+
+          $linJson = & python linux/bin/battguard-report.py --json | Out-String
+          $linObj = $linJson | ConvertFrom-Json
+
+          $winTop = @($winObj.PSObject.Properties.Name | Sort-Object) -join ","
+          $linTop = @($linObj.PSObject.Properties.Name | Sort-Object) -join ","
+          if ($winTop -ne $linTop) {
+              throw "Top-level JSON key mismatch: Windows=[$winTop] vs Linux=[$linTop]"
+          }
+
+          $winMeta = @($winObj.meta.PSObject.Properties.Name | Sort-Object) -join ","
+          $linMeta = @($linObj.meta.PSObject.Properties.Name | Sort-Object) -join ","
+          if ($winMeta -ne $linMeta) {
+              throw "Meta JSON key mismatch: Windows=[$winMeta] vs Linux=[$linMeta]"
+          }
+
+          $outHtml = Join-Path $env:TEMP "ci-win-ledger.html"
+          & pwsh -NoProfile -File windows/scripts/battguard-report.ps1 --out $outHtml | Out-Null
+          $htmlText = Get-Content -Path $outHtml -Raw -Encoding UTF8
+          if ($htmlText -notmatch "30\+ days") {
+              throw "Expected 30+ days forecast gate message in Windows HTML report."
+          }
+          Write-Host "Windows --json schema parity and 30-day forecast gate verified."

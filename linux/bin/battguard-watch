@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+import os
+import re
+import shutil
+import signal
+import subprocess
+import time
+from pathlib import Path
+
+GAMES_LIST = Path("/etc/battguard/games.list")
+ALLOW_FILE = Path("/run/battguard-allowed.list")
+POLL_INTERVAL_SECONDS = 3
+
+IGNORE_EXE = {
+    "services.exe", "winedevice.exe", "plugplay.exe", "svchost.exe",
+    "rpcss.exe", "explorer.exe", "conhost.exe", "tabtip.exe", "start.exe",
+    "winemenubuilder.exe", "wineboot.exe", "rundll32.exe", "msiexec.exe",
+    "wineconsole.exe", "winedbg.exe", "winecfg.exe", "dxvk-setup.exe",
+    "steam.exe", "steamwebhelper.exe", "epicgameslauncher.exe", "epicwebhelper.exe",
+    "eosoverlayrenderer-win64-shipping.exe", "eosoverlayrenderer-win32-shipping.exe",
+    "crashreportclient.exe", "crashhandler.exe", "unitycrashhandler64.exe",
+    "unitycrashhandler32.exe", "unrealcefsubprocess.exe", "cefprocess.exe",
+    "qtwebengineprocess.exe", "webhelper.exe", "zfgamebrowser.exe",
+    "launcher.exe", "hyp.exe", "nadare.exe", "nadarelauncher.exe",
+    "heroic.exe", "lutris.exe", "bottles.exe",
+    "updater.exe", "setup.exe", "unins000.exe",
+    "vgc.exe", "vgtray.exe", "easyanticheat.exe", "easyanticheat_eos.exe",
+    "beservice.exe", "battleye.exe",
+    "vcredist_x64.exe", "vcredist_x86.exe", "dxsetup.exe", "dotnet.exe",
+    "cmd.exe", "powershell.exe", "wscript.exe", "cscript.exe",
+    "regsvr32.exe", "taskhostw.exe", "wudfhost.exe", "wevtutil.exe", "wmic.exe",
+}
+
+EXE_TOKEN_RE = re.compile(
+    r'"([^"\n]*?\.exe)"|\'([^\'\n]*?\.exe)\'|(?:^|[\s=])((?:[A-Za-z]:)?(?:[^"\'\s]*/)*[^/\\"\'\s=]+\.exe)(?=$|[\s"\'])',
+    re.IGNORECASE,
+)
+
+
+def on_battery(ps_root: Path = Path("/sys/class/power_supply")) -> bool:
+    """Return True when the system is running on battery power."""
+    if not ps_root.is_dir():
+        return False
+
+    found_ac = False
+    for ps in sorted(ps_root.iterdir()):
+        online, ptype = ps / "online", ps / "type"
+        if online.is_file() and ptype.is_file():
+            if ptype.read_text(errors="ignore").strip() in ("Mains", "USB", "USB_PD"):
+                found_ac = True
+                if online.read_text(errors="ignore").strip() == "1":
+                    return False
+    if found_ac:
+        return True
+
+    bat_statuses = []
+    for ps in sorted(ps_root.iterdir()):
+        is_bat = (
+            ps.name.startswith("BAT")
+            or ps.name == "macsmc-battery"
+            or ((ps / "type").is_file() and (ps / "type").read_text(errors="ignore").strip() == "Battery")
+        )
+        if is_bat:
+            st = ps / "status"
+            if st.is_file():
+                bat_statuses.append(st.read_text(errors="ignore").strip())
+    if bat_statuses:
+        return any(s == "Discharging" for s in bat_statuses)
+    return False
+
+
+def load_custom(games_list: Path = GAMES_LIST) -> set:
+    """Load lowercase custom game binary names from games.list."""
+    if not games_list.is_file():
+        return set()
+    return {
+        ln.strip().lower()
+        for ln in games_list.read_text(errors="ignore").splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    }
+
+
+def _is_ignored_exe(base_name: str, ignore_exe: set) -> bool:
+    low = base_name.lower()
+    if low in ignore_exe:
+        return True
+    if low.startswith(("crashreport", "crashhandler", "unitycrashhandler", "unins")):
+        return True
+    if low.endswith(("webhelper.exe", "cefsubprocess.exe")):
+        return True
+    return False
+
+
+def extract_game_exe(parts, ignore_exe=IGNORE_EXE):
+    """Extract the first non-ignored Windows .exe binary name from cmdline parts."""
+    if isinstance(parts, str):
+        tokens = [parts]
+    else:
+        tokens = list(parts)
+
+    for token in tokens:
+        if not token:
+            continue
+        norm = token.replace("\\", "/").strip()
+        for match in EXE_TOKEN_RE.finditer(norm):
+            candidate = match.group(1) or match.group(2) or match.group(3)
+            if not candidate:
+                continue
+            base = os.path.basename(candidate.strip().strip("\"'"))
+            if base.lower().endswith(".exe") and not _is_ignored_exe(base, ignore_exe):
+                return base
+    return None
+
+
+def detect_game_from_process(pid: int, parts, comm: str = "", exe_path: str = "", custom_games=None):
+    """Classify a process as a game from cmdline parts, comm, and /proc/<pid>/exe."""
+    custom = custom_games if custom_games is not None else set()
+    parts_list = list(parts) if not isinstance(parts, str) else parts.split()
+    cmdline = " ".join(parts_list)
+
+    if "SteamLaunch" in cmdline and "AppId=" in cmdline:
+        appid = next((t for t in parts_list if t.startswith("AppId=")), "Steam")
+        return (pid, f"steam:{appid}", f"Steam Game ({appid})")
+
+    exe_name = extract_game_exe(parts_list)
+    if exe_name:
+        return (pid, f"exe:{exe_name.lower()}", exe_name)
+
+    clean_exe = exe_path.removesuffix(" (deleted)").strip() if exe_path else ""
+    exe_base = os.path.basename(clean_exe) if clean_exe else ""
+    if exe_base and exe_base.lower() in custom:
+        return (pid, f"bin:{exe_base.lower()}", exe_base)
+
+    if comm and comm.lower() in custom:
+        return (pid, f"bin:{comm.lower()}", comm)
+
+    return None
+
+
+def scan_games(proc_root: Path = Path("/proc"), games_list: Path = GAMES_LIST):
+    """Scan /proc for active Steam, Wine/Proton .exe, or custom games."""
+    custom = load_custom(games_list)
+    found = []
+    if not proc_root.is_dir():
+        return found
+
+    for entry in os.listdir(proc_root):
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        pdir = proc_root / entry
+        try:
+            raw = (pdir / "cmdline").read_bytes()
+            if not raw:
+                continue
+            parts = [p.decode("utf-8", "ignore") for p in raw.split(b"\x00") if p]
+            comm_path = pdir / "comm"
+            comm = comm_path.read_text(errors="ignore").strip() if comm_path.is_file() else ""
+        except OSError:
+            continue
+
+        try:
+            exe_path = os.readlink(pdir / "exe")
+        except OSError:
+            exe_path = ""
+
+        hit = detect_game_from_process(pid, parts, comm=comm, exe_path=exe_path, custom_games=custom)
+        if hit:
+            found.append(hit)
+    return found
+
+
+def kill_tree(root_pid, sig):
+    children = {}
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            stat = Path(f"/proc/{entry}/stat").read_text(errors="ignore")
+            ppid = int(stat[stat.rfind(")") + 2 :].split()[1])
+            children.setdefault(ppid, []).append(int(entry))
+        except Exception:
+            continue
+    order = []
+
+    def walk(p):
+        for c in children.get(p, []):
+            walk(c)
+        order.append(p)
+
+    walk(root_pid)
+    for p in order:
+        try:
+            os.kill(p, sig)
+        except OSError:
+            pass
+
+
+def find_xauthority(runtime_dir, uname):
+    for candidate in (
+        runtime_dir / "Xauthority",
+        runtime_dir / "gdm" / "Xauthority",
+        Path(os.path.expanduser(f"~{uname}")) / ".Xauthority",
+    ):
+        if candidate.is_file():
+            return str(candidate)
+    for pattern in ("xauth_*", ".mutter-Xwaylandauth.*"):
+        for hit in sorted(runtime_dir.glob(pattern)):
+            if hit.is_file():
+                return str(hit)
+    return ""
+
+
+def prompt_user(game_name):
+    msg = (
+        f"AC Charger is UNPLUGGED! ({game_name})\n\n"
+        "Plug in your adapter first to protect your battery.\n\n"
+        "Do you want to play on battery anyway?"
+    )
+    run_user = Path("/run/user")
+    if not run_user.is_dir():
+        return True
+    zenity_bin = shutil.which("zenity")
+    kdialog_bin = shutil.which("kdialog")
+    notify_bin = shutil.which("notify-send")
+    for d in sorted(run_user.iterdir()):
+        if not d.name.isdigit() or int(d.name) < 1000:
+            continue
+        try:
+            uname = subprocess.check_output(["id", "-nu", d.name], text=True).strip()
+        except Exception:
+            continue
+        wdisp = next((s.name for s in sorted(d.glob("wayland-*")) if not s.name.endswith(".lock")), "")
+        xdir = Path("/tmp/.X11-unix")
+        xdisp = next((":" + s.name[1:] for s in sorted(xdir.glob("X*"))), "") if xdir.is_dir() else ""
+        if not wdisp and not xdisp:
+            continue
+        env_args = [f"XDG_RUNTIME_DIR={d}", f"DBUS_SESSION_BUS_ADDRESS=unix:path={d}/bus"]
+        if wdisp:
+            env_args.append(f"WAYLAND_DISPLAY={wdisp}")
+        if xdisp:
+            env_args.append(f"DISPLAY={xdisp}")
+            xauth = find_xauthority(d, uname)
+            if xauth:
+                env_args.append(f"XAUTHORITY={xauth}")
+        if zenity_bin:
+            cmd = [
+                "runuser", "-u", uname, "--", "env", *env_args,
+                zenity_bin, "--question", "--modal",
+                "--title=BattGuard: Gaming on Battery",
+                f"--text={msg}",
+                "--ok-label=Play on Battery Anyway",
+                "--cancel-label=Close Game (Plug In)",
+                "--default-cancel",
+            ]
+            rc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+            if rc in (0, 1, 5):
+                return rc == 0
+        if kdialog_bin:
+            cmd = [
+                "runuser", "-u", uname, "--", "env", *env_args,
+                kdialog_bin, "--title", "BattGuard: Gaming on Battery",
+                "--warningyesno", msg,
+                "--yes-label", "Play on Battery Anyway",
+                "--no-label", "Close Game (Plug In)",
+            ]
+            rc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+            if rc in (0, 1):
+                return rc == 0
+        if notify_bin:
+            cmd = [
+                "runuser", "-u", uname, "--", "env", *env_args,
+                notify_bin, "-u", "critical", "-i", "battery-caution",
+                "BattGuard: Gaming on Battery",
+                f"{game_name} is running on battery! Install zenity or kdialog for interactive prompts.",
+            ]
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True
+    return True
+
+
+def main():
+    allowed = set()
+    ALLOW_FILE.write_text("")
+    while on_battery():
+        unhandled = [(pid, k, n) for pid, k, n in scan_games() if k not in allowed]
+        if unhandled:
+            pid, key, name = unhandled[0]
+            if prompt_user(name):
+                allowed.add(key)
+                ALLOW_FILE.write_text("\n".join(sorted(allowed)))
+            else:
+                targets = [gpid for gpid, gk, _ in unhandled if gk == key]
+                for gpid in targets:
+                    kill_tree(gpid, signal.SIGTERM)
+                time.sleep(2)
+                for gpid in targets:
+                    kill_tree(gpid, signal.SIGKILL)
+        time.sleep(POLL_INTERVAL_SECONDS)
+
+
+if __name__ == "__main__":
+    main()

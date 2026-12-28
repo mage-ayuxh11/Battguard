@@ -1,0 +1,10 @@
+[Unit]
+Description=BattGuard Daily Battery Health Timer
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

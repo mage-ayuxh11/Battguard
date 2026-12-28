@@ -38,21 +38,21 @@ if ([string]::IsNullOrWhiteSpace($OutPath)) {
     if ($ParentDir -and -not (Test-Path $ParentDir)) { New-Item -ItemType Directory -Path $ParentDir -Force | Out-Null }
 }
 
-function Esc([string]$s) {
+function Format-HtmlText([string]$s) {
     if ($null -eq $s) { return "" }
     return [System.Net.WebUtility]::HtmlEncode($s)
 }
 
-function Fmt([object]$val, [string]$suffix = "", [int]$dec = 1) {
+function Format-Metric([object]$val, [string]$suffix = "", [int]$dec = 1) {
     if ($null -eq $val) { return "—" }
     return ([double]$val).ToString("F$dec", $Inv) + $suffix
 }
 
-function FmtSvg([double]$val) {
+function Format-SvgCoord([double]$val) {
     return $val.ToString("F1", $Inv)
 }
 
-function Parse-IsoHours([string]$iso) {
+function ConvertFrom-IsoHours([string]$iso) {
     if ([string]::IsNullOrWhiteSpace($iso)) { return 0.0 }
     try {
         $ts = [System.Xml.XmlConvert]::ToTimeSpan($iso)
@@ -62,11 +62,16 @@ function Parse-IsoHours([string]$iso) {
     }
 }
 
-# 1. Generate and parse native Windows powercfg XML report
+# 1. Generate and parse native Windows powercfg XML report (or optional mock XML in CI)
 $TempXml = Join-Path $env:TEMP ("battguard-xml-" + [guid]::NewGuid().ToString("N") + ".xml")
 $XmlDoc = $null
 try {
-    & "$env:SystemRoot\System32\powercfg.exe" /batteryreport /xml /output "$TempXml" 2>&1 | Out-Null
+    $MockXml = $env:BATTGUARD_MOCK_XML
+    if ($MockXml -and (Test-Path $MockXml)) {
+        Copy-Item -Path $MockXml -Destination $TempXml -Force
+    } else {
+        & "$env:SystemRoot\System32\powercfg.exe" /batteryreport /xml /output "$TempXml" 2>&1 | Out-Null
+    }
     if (Test-Path $TempXml) {
         [xml]$XmlDoc = Get-Content -Path $TempXml -Raw -Encoding UTF8
     }
@@ -107,20 +112,22 @@ if ($WinBat) {
 # 3. Extract battery specs + history from XML (fallback to WMI if XML unavailable)
 $BatId = "N/A"
 $BatMfr = "—"
+$BatModel = "—"
 $BatChem = "—"
 $DesignMwh = $null
 $FullMwh = $null
 $Cycles = $null
 $Daily = @()
 $RecentPts = @()
-$UsageRows = @()
 
 if ($XmlDoc -and $XmlDoc.BatteryReport) {
     $Rep = $XmlDoc.BatteryReport
-    $BatNode = @($Rep.Batteries.Battery) | Where-Object { $_ -ne $null } | Select-Object -First 1
+    $BatNode = @($Rep.Batteries.Battery) | Where-Object { $null -ne $_ } | Select-Object -First 1
     if ($BatNode) {
         if ($BatNode.Id) { $BatId = "$($BatNode.Id)".Trim() }
         if ($BatNode.Manufacturer) { $BatMfr = "$($BatNode.Manufacturer)".Trim() }
+        if ($BatNode.Name) { $BatModel = "$($BatNode.Name)".Trim() }
+        elseif ($BatId -ne "N/A") { $BatModel = $BatId }
         if ($BatNode.Chemistry) { $BatChem = "$($BatNode.Chemistry)".Trim() }
         $tmpD = 0.0; $tmpF = 0.0; $tmpC = 0
         if ([double]::TryParse("$($BatNode.DesignCapacity)", $NumStyle, $Inv, [ref]$tmpD) -and $tmpD -gt 0) { $DesignMwh = $tmpD }
@@ -128,7 +135,7 @@ if ($XmlDoc -and $XmlDoc.BatteryReport) {
         if ([int]::TryParse("$($BatNode.CycleCount)", $NumStyle, $Inv, [ref]$tmpC) -and $tmpC -gt 0) { $Cycles = $tmpC }
     }
 
-    $HistEntries = @($Rep.History.HistoryEntry) | Where-Object { $_ -ne $null }
+    $HistEntries = @($Rep.History.HistoryEntry) | Where-Object { $null -ne $_ }
     foreach ($h in $HistEntries) {
         $dRaw = if ($h.LocalStartDate) { "$($h.LocalStartDate)" } else { "$($h.StartDate)" }
         $dParsed = [datetime]::MinValue
@@ -149,13 +156,13 @@ if ($XmlDoc -and $XmlDoc.BatteryReport) {
                 Day = $day
                 Health = $hp
                 Wh = $fc / 1000.0
-                AcHrs = Parse-IsoHours "$($h.ActiveAcTime)"
-                DcHrs = Parse-IsoHours "$($h.ActiveDcTime)"
+                AcHrs = ConvertFrom-IsoHours "$($h.ActiveAcTime)"
+                DcHrs = ConvertFrom-IsoHours "$($h.ActiveDcTime)"
             }
         }
     }
 
-    $RecentEntries = @($Rep.RecentUsage.UsageEntry) | Where-Object { $_ -ne $null }
+    $RecentEntries = @($Rep.RecentUsage.UsageEntry) | Where-Object { $null -ne $_ }
     foreach ($u in $RecentEntries) {
         $tsRaw = if ($u.LocalTimestamp) { "$($u.LocalTimestamp)" } else { "$($u.Timestamp)" }
         $dtVal = [datetime]::MinValue
@@ -285,7 +292,8 @@ if ($JsonMode) {
         meta = [ordered]@{
             device = $BatId
             manufacturer = $BatMfr
-            chemistry = $BatChem
+            model = $BatModel
+            technology = $BatChem
             charge_limit = $ChargeLimitText
             charge_limit_sub = $ChargeLimitSub
             cpu_boost = $CpuBoostText
@@ -311,15 +319,16 @@ if ($FullWh) {
     $RemWh = $FullWh * ($RemPct / 100.0)
     if ((-not $AcOnline) -and $DrawW -and ($DrawW -gt 1.0)) {
         $hm = Convert-HoursToHM ($RemWh / $DrawW)
-        $RuntimeEst = "~$($hm[0])h $($hm[1].ToString('00'))m remaining at $(Fmt $DrawW ' W' 1)"
+        $RuntimeEst = "~$($hm[0])h $($hm[1].ToString('00'))m remaining at $(Format-Metric $DrawW ' W' 1)"
     } else {
         $hm = Convert-HoursToHM ($FullWh / 12.0)
         $RuntimeEst = "~$($hm[0])h $($hm[1].ToString('00'))m est. full charge @ 12 W light load"
     }
 }
 
-# Forecast linear regression
-$Forecast = "Baseline captured today. Windows powercfg history will build your wear trend automatically."
+# Forecast linear regression (gated behind 30+ days of data)
+$Caveat = "Note: BMS recalibration and ambient temperature can shift readings by 2–5%."
+$Forecast = "Baseline captured today. Windows powercfg history will build your wear trend automatically. $Caveat"
 if ($DailySorted.Count -ge 2) {
     $d0 = [datetime]::ParseExact($DailySorted[0].Day, "yyyy-MM-dd", $Inv)
     $xs = @(); $ys = @()
@@ -328,8 +337,8 @@ if ($DailySorted.Count -ge 2) {
         $ys += [double]$d.Health
     }
     $span = $xs[$xs.Count - 1] - $xs[0]
-    if ($span -lt 3) {
-        $Forecast = "Tracking active since $($DailySorted[0].Day) ($($DailySorted.Count) days logged). Need 4+ days to project monthly wear."
+    if ($span -lt 30) {
+        $Forecast = "Tracking active since $($DailySorted[0].Day) ($([int]$span) day(s) span, $($DailySorted.Count) logged). Linear wear projection unlocks after 30+ days of data. $Caveat"
     } else {
         $n = $xs.Count
         $mx = ($xs | Measure-Object -Average).Average
@@ -340,19 +349,19 @@ if ($DailySorted.Count -ge 2) {
             $den += [Math]::Pow(($xs[$i] - $mx), 2)
         }
         if ($den -eq 0) {
-            $Forecast = "Full-charge capacity has remained steady across recorded days."
+            $Forecast = "Full-charge capacity has remained steady across $([int]$span) recorded days. $Caveat"
         } else {
             $slopeDay = $num / $den
             $perMonth = $slopeDay * 30.0
             $curH = $ys[$ys.Count - 1]
             if ($slopeDay -ge -0.002) {
                 $sign = if ($perMonth -ge 0) { "+" } else { "" }
-                $Forecast = "Stable ($sign$(Fmt $perMonth '% / month' 1) over $([int]$span) days). No measurable wear trend."
+                $Forecast = "Stable ($sign$(Format-Metric $perMonth '% / month' 1) over $([int]$span) days). No measurable wear trend. $Caveat"
             } elseif ($curH -le 70.0) {
-                $Forecast = "Losing ~$(Fmt ([Math]::Abs($perMonth)) '% / month' 1); already below the 70% replacement threshold."
+                $Forecast = "Losing ~$(Format-Metric ([Math]::Abs($perMonth)) '% / month' 1) over $([int]$span) days; already below the 70% replacement threshold. $Caveat"
             } else {
                 $mTo70 = ($curH - 70.0) / [Math]::Abs($perMonth)
-                $Forecast = "Degrading ~$(Fmt ([Math]::Abs($perMonth)) '% / month' 1) over $([int]$span) days — projected to hit 70% in ~$(Fmt $mTo70 ' months' 1)."
+                $Forecast = "Degrading ~$(Format-Metric ([Math]::Abs($perMonth)) '% / month' 1) over $([int]$span) days — projected to hit 70% in ~$(Format-Metric $mTo70 ' months' 1). $Caveat"
             }
         }
     }
@@ -365,11 +374,11 @@ if ($FullWh -and $DesignWh -and $null -ne $HealthPct) {
     $CapBarHtml = @"
 <div class="cap-meter">
   <div class="cap-meter-head mono">
-    <span>Usable capacity: <strong>$(Fmt $FullWh ' Wh' 1)</strong> ($(Fmt $clamped '%' 1))</span>
-    <span>Wear loss: $(Fmt $LostWh ' Wh' 1) &middot; Design: $(Fmt $DesignWh ' Wh' 1)</span>
+    <span>Usable capacity: <strong>$(Format-Metric $FullWh ' Wh' 1)</strong> ($(Format-Metric $clamped '%' 1))</span>
+    <span>Wear loss: $(Format-Metric $LostWh ' Wh' 1) &middot; Design: $(Format-Metric $DesignWh ' Wh' 1)</span>
   </div>
   <div class="cap-track">
-    <div class="cap-fill tone-bg-$HealthTone" style="width:$(FmtSvg $clamped)%"></div>
+    <div class="cap-fill tone-bg-$HealthTone" style="width:$(Format-SvgCoord $clamped)%"></div>
     <div class="cap-threshold" title="70% recommended service threshold"></div>
   </div>
   <div class="cap-meter-foot mono">
@@ -406,14 +415,14 @@ if ($DailySorted.Count -ge 1) {
     [void]$sb.Append("<svg viewBox=`"0 0 760 210`" class=`"chart-svg`" role=`"img`" aria-label=`"Full charge capacity history`">")
     foreach ($tv in $ticks) {
         $yp = $padT + $ch - ($tv / $yMax) * $ch
-        [void]$sb.Append("<line x1=`"$padL`" y1=`"$(FmtSvg $yp)`" x2=`"$($w - $padR)`" y2=`"$(FmtSvg $yp)`" class=`"grid-line`" />")
-        [void]$sb.Append("<text x=`"$($padL - 8)`" y=`"$(FmtSvg ($yp + 4))`" text-anchor=`"end`" class=`"axis-label`">$([int]$tv) Wh</text>")
+        [void]$sb.Append("<line x1=`"$padL`" y1=`"$(Format-SvgCoord $yp)`" x2=`"$($w - $padR)`" y2=`"$(Format-SvgCoord $yp)`" class=`"grid-line`" />")
+        [void]$sb.Append("<text x=`"$($padL - 8)`" y=`"$(Format-SvgCoord ($yp + 4))`" text-anchor=`"end`" class=`"axis-label`">$([int]$tv) Wh</text>")
     }
     if ($DesignWh) {
         $yd = $padT + $ch - ($DesignWh / $yMax) * $ch
         $labelY = if ($yd -lt ($padT + 14.0)) { $yd + 13.0 } else { $yd - 5.0 }
-        [void]$sb.Append("<line x1=`"$padL`" y1=`"$(FmtSvg $yd)`" x2=`"$($w - $padR)`" y2=`"$(FmtSvg $yd)`" class=`"design-line`" />")
-        [void]$sb.Append("<text x=`"$($w - $padR)`" y=`"$(FmtSvg $labelY)`" text-anchor=`"end`" class=`"design-label`">Design $(Fmt $DesignWh ' Wh' 1)</text>")
+        [void]$sb.Append("<line x1=`"$padL`" y1=`"$(Format-SvgCoord $yd)`" x2=`"$($w - $padR)`" y2=`"$(Format-SvgCoord $yd)`" class=`"design-line`" />")
+        [void]$sb.Append("<text x=`"$($w - $padR)`" y=`"$(Format-SvgCoord $labelY)`" text-anchor=`"end`" class=`"design-label`">Design $(Format-Metric $DesignWh ' Wh' 1)</text>")
     }
 
     $n = $DailySorted.Count
@@ -421,10 +430,10 @@ if ($DailySorted.Count -ge 1) {
         $d = $DailySorted[0]
         $xp = $padL + ($cw / 2.0)
         $yp = $padT + $ch - ($d.Wh / $yMax) * $ch
-        $tip = Esc "$($d.Day) · $(Fmt $d.Wh ' Wh' 1) ($(Fmt $d.Health '%' 1) health)"
-        [void]$sb.Append("<line x1=`"$padL`" y1=`"$(FmtSvg $yp)`" x2=`"$($w - $padR)`" y2=`"$(FmtSvg $yp)`" class=`"series-line-muted`" />")
-        [void]$sb.Append("<circle cx=`"$(FmtSvg $xp)`" cy=`"$(FmtSvg $yp)`" r=`"5`" class=`"series-dot`" tabindex=`"0`" data-target=`"cap-readout`" data-tip=`"$tip`" />")
-        [void]$sb.Append("<text x=`"$(FmtSvg $xp)`" y=`"$($h - 8)`" text-anchor=`"middle`" class=`"axis-label`">$(Esc $d.Day)</text>")
+        $tip = Format-HtmlText "$($d.Day) · $(Format-Metric $d.Wh ' Wh' 1) ($(Format-Metric $d.Health '%' 1) health)"
+        [void]$sb.Append("<line x1=`"$padL`" y1=`"$(Format-SvgCoord $yp)`" x2=`"$($w - $padR)`" y2=`"$(Format-SvgCoord $yp)`" class=`"series-line-muted`" />")
+        [void]$sb.Append("<circle cx=`"$(Format-SvgCoord $xp)`" cy=`"$(Format-SvgCoord $yp)`" r=`"5`" class=`"series-dot`" tabindex=`"0`" data-target=`"cap-readout`" data-tip=`"$tip`" />")
+        [void]$sb.Append("<text x=`"$(Format-SvgCoord $xp)`" y=`"$($h - 8)`" text-anchor=`"middle`" class=`"axis-label`">$(Format-HtmlText $d.Day)</text>")
     } else {
         $pts = New-Object System.Collections.Generic.List[string]
         $dots = New-Object System.Text.StringBuilder
@@ -434,19 +443,19 @@ if ($DailySorted.Count -ge 1) {
             $xp = $padL + ($i / ($n - 1.0)) * $cw
             $yp = $padT + $ch - ($d.Wh / $yMax) * $ch
             $coords += [PSCustomObject]@{ X = $xp; Y = $yp; Day = $d.Day }
-            $pts.Add("$(FmtSvg $xp),$(FmtSvg $yp)")
-            $tip = Esc "$($d.Day) · $(Fmt $d.Wh ' Wh' 1) ($(Fmt $d.Health '%' 1) health)"
-            [void]$dots.Append("<circle cx=`"$(FmtSvg $xp)`" cy=`"$(FmtSvg $yp)`" r=`"3.5`" class=`"series-dot`" tabindex=`"0`" data-target=`"cap-readout`" data-tip=`"$tip`" />")
+            $pts.Add("$(Format-SvgCoord $xp),$(Format-SvgCoord $yp)")
+            $tip = Format-HtmlText "$($d.Day) · $(Format-Metric $d.Wh ' Wh' 1) ($(Format-Metric $d.Health '%' 1) health)"
+            [void]$dots.Append("<circle cx=`"$(Format-SvgCoord $xp)`" cy=`"$(Format-SvgCoord $yp)`" r=`"3.5`" class=`"series-dot`" tabindex=`"0`" data-target=`"cap-readout`" data-tip=`"$tip`" />")
         }
         $ptsStr = $pts -join " "
-        $baseY = FmtSvg ($padT + $ch)
-        $areaStr = "$(FmtSvg $coords[0].X),$baseY $ptsStr $(FmtSvg $coords[$n - 1].X),$baseY"
+        $baseY = Format-SvgCoord ($padT + $ch)
+        $areaStr = "$(Format-SvgCoord $coords[0].X),$baseY $ptsStr $(Format-SvgCoord $coords[$n - 1].X),$baseY"
         [void]$sb.Append("<polygon points=`"$areaStr`" class=`"series-area`" />")
         [void]$sb.Append("<polyline points=`"$ptsStr`" class=`"series-line`" />")
         [void]$sb.Append($dots.ToString())
         foreach ($idx in (@(0, [int]($n / 2), ($n - 1)) | Select-Object -Unique)) {
             $anchor = if ($idx -eq 0) { "start" } elseif ($idx -eq ($n - 1)) { "end" } else { "middle" }
-            [void]$sb.Append("<text x=`"$(FmtSvg $coords[$idx].X)`" y=`"$($h - 8)`" text-anchor=`"$anchor`" class=`"axis-label`">$(Esc $coords[$idx].Day)</text>")
+            [void]$sb.Append("<text x=`"$(Format-SvgCoord $coords[$idx].X)`" y=`"$($h - 8)`" text-anchor=`"$anchor`" class=`"axis-label`">$(Format-HtmlText $coords[$idx].Day)</text>")
         }
     }
     [void]$sb.Append("</svg>")
@@ -476,14 +485,14 @@ if ($RecSorted.Count -ge 2) {
             $xa = $padL + (($RecSorted[$i].Dt.Ticks - $t0) / $tspan) * $cw
             $xb = $padL + (($RecSorted[$i + 1].Dt.Ticks - $t0) / $tspan) * $cw
             if ($xb -gt $xa) {
-                [void]$sb.Append("<rect x=`"$(FmtSvg $xa)`" y=`"$padT`" width=`"$(FmtSvg ($xb - $xa))`" height=`"$ch`" class=`"discharge-band`" />")
+                [void]$sb.Append("<rect x=`"$(Format-SvgCoord $xa)`" y=`"$padT`" width=`"$(Format-SvgCoord ($xb - $xa))`" height=`"$ch`" class=`"discharge-band`" />")
             }
         }
     }
     foreach ($pct in @(0, 25, 50, 75, 100)) {
         $yp = $padT + $ch - ($pct / 100.0) * $ch
-        [void]$sb.Append("<line x1=`"$padL`" y1=`"$(FmtSvg $yp)`" x2=`"$($w - $padR)`" y2=`"$(FmtSvg $yp)`" class=`"grid-line`" />")
-        [void]$sb.Append("<text x=`"$($padL - 8)`" y=`"$(FmtSvg ($yp + 4))`" text-anchor=`"end`" class=`"axis-label`">$pct%</text>")
+        [void]$sb.Append("<line x1=`"$padL`" y1=`"$(Format-SvgCoord $yp)`" x2=`"$($w - $padR)`" y2=`"$(Format-SvgCoord $yp)`" class=`"grid-line`" />")
+        [void]$sb.Append("<text x=`"$($padL - 8)`" y=`"$(Format-SvgCoord ($yp + 4))`" text-anchor=`"end`" class=`"axis-label`">$pct%</text>")
     }
     $pts = New-Object System.Collections.Generic.List[string]
     $dots = New-Object System.Text.StringBuilder
@@ -492,11 +501,11 @@ if ($RecSorted.Count -ge 2) {
         $r = $RecSorted[$i]
         $xp = $padL + (($r.Dt.Ticks - $t0) / $tspan) * $cw
         $yp = $padT + $ch - ($r.Pct / 100.0) * $ch
-        $pts.Add("$(FmtSvg $xp),$(FmtSvg $yp)")
+        $pts.Add("$(Format-SvgCoord $xp),$(Format-SvgCoord $yp)")
         if ($i % $dotStep -eq 0) {
             $lbl = $r.Dt.ToString("MMM dd HH:mm", $Inv)
-            $tip = Esc "$lbl · $([int][Math]::Round($r.Pct))% ($($r.State))"
-            [void]$dots.Append("<circle cx=`"$(FmtSvg $xp)`" cy=`"$(FmtSvg $yp)`" r=`"3.2`" class=`"series-dot-thin`" tabindex=`"0`" data-target=`"rec-readout`" data-tip=`"$tip`" />")
+            $tip = Format-HtmlText "$lbl · $([int][Math]::Round($r.Pct))% ($($r.State))"
+            [void]$dots.Append("<circle cx=`"$(Format-SvgCoord $xp)`" cy=`"$(Format-SvgCoord $yp)`" r=`"3.2`" class=`"series-dot-thin`" tabindex=`"0`" data-target=`"rec-readout`" data-tip=`"$tip`" />")
         }
     }
     [void]$sb.Append("<polyline points=`"$($pts -join ' ')`" class=`"series-line`" />")
@@ -506,7 +515,7 @@ if ($RecSorted.Count -ge 2) {
     $tEndStr = $RecSorted[$RecSorted.Count - 1].Dt.ToString('MMM dd HH:mm', $Inv)
     [void]$sb.Append("<text x=`"$padL`" y=`"$($h - 8)`" text-anchor=`"start`" class=`"axis-label`">$tStartStr</text>")
     if ($RecSorted.Count -ge 3 -and $tMidStr -ne $tStartStr -and $tMidStr -ne $tEndStr) {
-        [void]$sb.Append("<text x=`"$(FmtSvg ($padL + $cw / 2))`" y=`"$($h - 8)`" text-anchor=`"middle`" class=`"axis-label`">$tMidStr</text>")
+        [void]$sb.Append("<text x=`"$(Format-SvgCoord ($padL + $cw / 2))`" y=`"$($h - 8)`" text-anchor=`"middle`" class=`"axis-label`">$tMidStr</text>")
     }
     [void]$sb.Append("<text x=`"$($w - $padR)`" y=`"$($h - 8)`" text-anchor=`"end`" class=`"axis-label`">$tEndStr</text>")
     [void]$sb.Append("</svg>")
@@ -531,11 +540,11 @@ if ($DailySorted.Count -ge 1) {
             if ([Math]::Abs($dh) -lt 0.05) { $dh = 0.0 }
             $cls = if ($dh -lt -0.5) { "tone-bad" } elseif ($dh -gt 0) { "tone-good" } else { "" }
             $sgn = if ($dh -gt 0) { "+" } else { "" }
-            $deltaHtml = "<span class=`"$cls`">$sgn$(Fmt $dh '%' 1)</span>"
+            $deltaHtml = "<span class=`"$cls`">$sgn$(Format-Metric $dh '%' 1)</span>"
         }
         $prevH = $avgH
-        $capRng = if ($minWh -ne $maxWh) { "$(Fmt $minWh '' 1) – $(Fmt $maxWh ' Wh' 1)" } else { Fmt $maxWh " Wh" 1 }
-        $mRows += "<tr><td class=`"mono`">$($g.Name)</td><td class=`"num mono`">$(Fmt $avgH '%' 1)</td><td class=`"num mono`">$deltaHtml</td><td class=`"num mono`">$capRng</td><td class=`"num mono`">$(Fmt $dcTot 'h' 1) batt / $(Fmt $acTot 'h' 1) AC</td></tr>"
+        $capRng = if ($minWh -ne $maxWh) { "$(Format-Metric $minWh '' 1) – $(Format-Metric $maxWh ' Wh' 1)" } else { Format-Metric $maxWh " Wh" 1 }
+        $mRows += "<tr><td class=`"mono`">$($g.Name)</td><td class=`"num mono`">$(Format-Metric $avgH '%' 1)</td><td class=`"num mono`">$deltaHtml</td><td class=`"num mono`">$capRng</td><td class=`"num mono`">$(Format-Metric $dcTot 'h' 1) batt / $(Format-Metric $acTot 'h' 1) AC</td></tr>"
     }
     [array]::Reverse($mRows)
     $MonthlyHtml = "<div class=`"table-wrap`"><table><thead><tr><th>Month</th><th class='num'>Avg Health</th><th class='num'>MoM Change</th><th class='num'>Full Capacity</th><th class='num'>Active Usage</th></tr></thead><tbody>$($mRows -join '')</tbody></table></div>"
@@ -548,7 +557,7 @@ for ($i = 1; $i -lt $DailySorted.Count; $i++) {
     $diff = [Math]::Round($cur.Health - $prev.Health, 1)
     if ($diff -le -0.5) {
         $dWh = [Math]::Round($cur.Wh - $prev.Wh, 1)
-        $Drops += "<tr><td class=`"mono`">$($cur.Day)</td><td class=`"num mono`">$(Fmt $prev.Health '%' 1) &rarr; $(Fmt $cur.Health '%' 1)</td><td class=`"num mono tone-bad`">$(Fmt $diff '%' 1) ($(Fmt $dWh ' Wh' 1))</td><td>Capacity recalibration or wear step</td></tr>"
+        $Drops += "<tr><td class=`"mono`">$($cur.Day)</td><td class=`"num mono`">$(Format-Metric $prev.Health '%' 1) &rarr; $(Format-Metric $cur.Health '%' 1)</td><td class=`"num mono tone-bad`">$(Format-Metric $diff '%' 1) ($(Format-Metric $dWh ' Wh' 1))</td><td>Capacity recalibration or wear step</td></tr>"
     }
 }
 $DropsHtml = '<div class="empty-note">No sudden capacity drops (&ge; 0.5% period-over-period) detected in recorded history.</div>'
@@ -565,7 +574,7 @@ if ($RecSorted.Count -gt 0) {
     [array]::Reverse($tail)
     foreach ($r in $tail) {
         $pwr = if ($r.Ac) { "AC" } else { "Battery" }
-        $etype = if ($r.EntryType) { Esc $r.EntryType } else { "state" }
+        $etype = if ($r.EntryType) { Format-HtmlText $r.EntryType } else { "state" }
         $eRows += "<tr><td class=`"mono`">$($r.Dt.ToString('yyyy-MM-dd HH:mm:ss', $Inv))</td><td><span class=`"tag mono`">$etype</span></td><td class=`"mono`">$pwr</td><td class=`"num mono`">$([int][Math]::Round($r.Pct))%</td></tr>"
     }
     $EventsHtml = "<div class=`"table-wrap`"><table><thead><tr><th>Timestamp</th><th>State</th><th>Power</th><th class='num'>Charge</th></tr></thead><tbody>$($eRows -join '')</tbody></table></div>"
@@ -592,47 +601,47 @@ $Template = @'
     --discharge: rgba(216, 162, 52, 0.12);
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--ink); font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif; font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif; font-size: 15px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
   .mono { font-family: ui-monospace, "JetBrains Mono", "Cascadia Mono", "SFMono-Regular", Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
-  .sheet { max-width: 960px; margin: 28px auto 64px; background: var(--surface); border: 1px solid var(--line); }
+  .sheet { max-width: 1080px; margin: 28px auto 64px; background: var(--surface); border: 1px solid var(--line); }
   .masthead { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 16px; padding: 26px 32px 20px; border-bottom: 1px solid var(--line); }
-  .eyebrow { font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
+  .eyebrow { font-size: 13px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
   h1 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.02em; }
-  .submeta { margin-top: 6px; color: var(--muted); font-size: 12px; }
+  .submeta { margin-top: 6px; color: var(--muted); font-size: 13px; }
   .actions { display: flex; gap: 8px; flex-shrink: 0; }
-  button.ctrl { background: transparent; color: var(--ink); border: 1px solid var(--line-strong); padding: 6px 12px; font-size: 12px; font-family: inherit; cursor: pointer; }
+  button.ctrl { background: transparent; color: var(--ink); border: 1px solid var(--line-strong); padding: 6px 12px; font-size: 13px; font-family: inherit; cursor: pointer; }
   button.ctrl:hover { border-color: var(--ink); }
   button.ctrl:focus-visible, [data-tip]:focus-visible { outline: 2px solid var(--series); outline-offset: 2px; }
-  .status-strip { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px 24px; padding: 10px 32px; border-bottom: 1px solid var(--line); background: var(--bg); font-size: 12px; color: var(--muted); }
+  .status-strip { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px 24px; padding: 10px 32px; border-bottom: 1px solid var(--line); background: var(--bg); font-size: 13px; color: var(--muted); }
   .status-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 7px; vertical-align: middle; background: var(--muted); }
   .dot-good { background: var(--good); } .dot-warn { background: var(--warn); }
   .kpis { display: grid; grid-template-columns: repeat(4, 1fr); border-bottom: 1px solid var(--line); }
   .kpi { padding: 20px 24px; border-right: 1px solid var(--line); }
   .kpi:last-child { border-right: none; }
-  .kpi-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin-bottom: 8px; }
+  .kpi-label { font-size: 13px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin-bottom: 8px; }
   .kpi-value { font-size: 26px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; white-space: nowrap; }
   .kpi-value.compact { font-size: 20px; padding-top: 4px; }
-  .kpi-sub { margin-top: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .kpi-sub { margin-top: 6px; font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .tone-good { color: var(--good); } .tone-warn { color: var(--warn); } .tone-bad { color: var(--bad); }
   .tone-bg-good { background: var(--good); } .tone-bg-warn { background: var(--warn); } .tone-bg-bad { background: var(--bad); } .tone-bg-neutral { background: var(--series); }
   section { padding: 22px 32px; border-bottom: 1px solid var(--line); }
   section:last-of-type { border-bottom: none; }
   .sec-head { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 14px; }
-  h2 { margin: 0; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; }
-  .sec-note { font-size: 12px; color: var(--muted); }
+  h2 { margin: 0; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; }
+  .sec-note { font-size: 13px; color: var(--muted); }
   .cap-meter { margin-bottom: 18px; }
-  .cap-meter-head, .cap-meter-foot { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--muted); }
+  .cap-meter-head, .cap-meter-foot { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; color: var(--muted); }
   .cap-meter-head strong { color: var(--ink); font-weight: 600; }
   .cap-track { position: relative; height: 10px; background: var(--bg); border: 1px solid var(--line-strong); margin: 7px 0 5px; }
   .cap-fill { height: 100%; }
   .cap-threshold { position: absolute; left: 70%; top: -3px; bottom: -3px; width: 1px; background: var(--ink); opacity: 0.55; }
-  .cap-meter-foot { position: relative; font-size: 11px; }
+  .cap-meter-foot { position: relative; font-size: 13px; }
   .cap-70-label { position: absolute; left: 70%; transform: translateX(-50%); white-space: nowrap; }
-  .forecast-bar { padding: 9px 14px; border-left: 2px solid var(--series); background: var(--bg); font-size: 13px; margin-bottom: 14px; }
+  .forecast-bar { padding: 9px 14px; border-left: 2px solid var(--series); background: var(--bg); font-size: 14px; margin-bottom: 14px; }
   .chart-wrap { position: relative; width: 100%; }
   .chart-svg { width: 100%; height: auto; display: block; }
   .grid-line { stroke: var(--line); stroke-width: 1; }
-  .axis-label, .design-label { fill: var(--muted); font-size: 11px; font-family: ui-monospace, Consolas, monospace; }
+  .axis-label, .design-label { fill: var(--muted); font-size: 12px; font-family: ui-monospace, Consolas, monospace; }
   .design-line { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 4 4; }
   .series-line { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; }
   .series-line-muted { stroke: var(--series); stroke-width: 1.5; stroke-dasharray: 3 3; opacity: 0.5; }
@@ -640,19 +649,19 @@ $Template = @'
   .series-dot { fill: var(--surface); stroke: var(--series); stroke-width: 2; cursor: pointer; }
   .series-dot-thin { fill: var(--series); opacity: 0.85; cursor: pointer; }
   .discharge-band { fill: var(--discharge); }
-  .empty-note { padding: 10px 14px; border-left: 2px solid var(--line-strong); background: var(--bg); color: var(--muted); font-size: 13px; }
-  .tooltip { position: fixed; pointer-events: none; background: var(--ink); color: var(--surface); padding: 5px 9px; font-size: 12px; display: none; z-index: 99; }
+  .empty-note { padding: 10px 14px; border-left: 2px solid var(--line-strong); background: var(--bg); color: var(--muted); font-size: 14px; }
+  .tooltip { position: fixed; pointer-events: none; background: var(--ink); color: var(--surface); padding: 5px 9px; font-size: 13px; display: none; z-index: 99; }
   .spec-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px 24px; }
-  .spec-item { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+  .spec-item { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
   .spec-item span:last-child { text-align: right; word-break: break-word; }
   .spec-k { color: var(--muted); }
   .table-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th { text-align: left; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); padding: 8px 10px 8px 0; border-bottom: 1px solid var(--line-strong); }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th { text-align: left; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); padding: 8px 10px 8px 0; border-bottom: 1px solid var(--line-strong); }
   td { padding: 9px 10px 9px 0; border-bottom: 1px solid var(--line); }
   th.num, td.num { text-align: right; }
-  .tag { display: inline-block; padding: 1px 6px; border: 1px solid var(--line-strong); font-size: 11px; color: var(--muted); }
-  .foot { padding: 15px 32px; border-top: 1px solid var(--line); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; font-size: 12px; color: var(--muted); }
+  .tag { display: inline-block; padding: 1px 6px; border: 1px solid var(--line-strong); font-size: 13px; color: var(--muted); }
+  .foot { padding: 15px 32px; border-top: 1px solid var(--line); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; font-size: 13px; color: var(--muted); }
   @media (max-width: 760px) {
     .sheet { margin: 0; border: none; }
     .masthead, .status-strip, section, .foot { padding-left: 18px; padding-right: 18px; }
@@ -791,45 +800,45 @@ $Template = @'
 '@
 
 $PowerState = "$(if ($AcOnline) { 'AC Connected' } else { 'On Battery' }) · $StatusText"
-$DrawVolt = "$(Fmt $DrawW ' W' 1) / $(Fmt $VoltV ' V' 2)"
+$DrawVolt = "$(Format-Metric $DrawW ' W' 1) / $(Format-Metric $VoltV ' V' 2)"
 $SafeOutDisplay = $OutPath.Replace($env:USERPROFILE, "%USERPROFILE%")
 
 $Map = @{
-    "__HOST_MODEL__"     = Esc $HostModel
-    "__OS_INFO__"        = Esc $OsInfo
-    "__DEVICE__"         = Esc $BatId
-    "__GENERATED__"      = Esc $NowStr
+    "__HOST_MODEL__"     = Format-HtmlText $HostModel
+    "__OS_INFO__"        = Format-HtmlText $OsInfo
+    "__DEVICE__"         = Format-HtmlText $BatId
+    "__GENERATED__"      = Format-HtmlText $NowStr
     "__WATCHER_TONE__"   = $WatcherTone
-    "__WATCHER_TEXT__"   = Esc $WatcherText
-    "__RUNTIME_EST__"    = Esc $RuntimeEst
+    "__WATCHER_TEXT__"   = Format-HtmlText $WatcherText
+    "__RUNTIME_EST__"    = Format-HtmlText $RuntimeEst
     "__HEALTH_TONE__"    = $HealthTone
-    "__HEALTH_VAL__"     = Fmt $HealthPct "%" 1
+    "__HEALTH_VAL__"     = Format-Metric $HealthPct "%" 1
     "__HEALTH_TAG__"     = $HealthTag
-    "__FULL_DESIGN_WH__" = "$(Fmt $FullWh '' 1) / $(Fmt $DesignWh ' Wh' 1)"
-    "__CHARGE_VAL__"     = Fmt $ChargePct "%" 0
-    "__POWER_STATE__"    = Esc $PowerState
-    "__WEAR_VAL__"       = if ($null -ne $WearPct) { if ($WearPct -gt 0) { "-$(Fmt $WearPct '%' 1)" } else { "0.0%" } } else { "—" }
-    "__LOST_WH__"        = if ($null -ne $LostWh) { "$(Fmt $LostWh ' Wh lost' 1)" } else { "—" }
+    "__FULL_DESIGN_WH__" = "$(Format-Metric $FullWh '' 1) / $(Format-Metric $DesignWh ' Wh' 1)"
+    "__CHARGE_VAL__"     = Format-Metric $ChargePct "%" 0
+    "__POWER_STATE__"    = Format-HtmlText $PowerState
+    "__WEAR_VAL__"       = if ($null -ne $WearPct) { if ($WearPct -gt 0) { "-$(Format-Metric $WearPct '%' 1)" } else { "0.0%" } } else { "—" }
+    "__LOST_WH__"        = if ($null -ne $LostWh) { "$(Format-Metric $LostWh ' Wh lost' 1)" } else { "—" }
     "__CYCLES__"         = if ($null -ne $Cycles) { "$Cycles" } else { "N/A" }
-    "__CHARGE_LIMIT__"   = Esc $ChargeLimitText
-    "__CHARGE_LIMIT_SUB__" = Esc $ChargeLimitSub
-    "__CPU_BOOST__"      = Esc $CpuBoostText
+    "__CHARGE_LIMIT__"   = Format-HtmlText $ChargeLimitText
+    "__CHARGE_LIMIT_SUB__" = Format-HtmlText $ChargeLimitSub
+    "__CPU_BOOST__"      = Format-HtmlText $CpuBoostText
     "__DAYS_LOGGED__"    = "$($DailySorted.Count) period(s) from Windows history"
     "__CAPACITY_BAR__"   = $CapBarHtml
-    "__FORECAST__"       = Esc $Forecast
+    "__FORECAST__"       = Format-HtmlText $Forecast
     "__CAPACITY_SVG__"   = $CapSvg
-    "__RECENT_SRC__"     = Esc $RecentSrc
+    "__RECENT_SRC__"     = Format-HtmlText $RecentSrc
     "__RECENT_SVG__"     = $RecentSvg
     "__MONTHLY_TABLE__"  = $MonthlyHtml
     "__DROPS_TABLE__"    = $DropsHtml
-    "__MFR__"            = Esc $BatMfr
-    "__BAT_ID__"         = Esc $BatId
-    "__TECH__"           = Esc $BatChem
-    "__DESIGN_WH__"      = Fmt $DesignWh " Wh" 1
-    "__FULL_WH__"        = Fmt $FullWh " Wh" 1
-    "__DRAW_VOLT__"      = Esc $DrawVolt
+    "__MFR__"            = Format-HtmlText $BatMfr
+    "__BAT_ID__"         = Format-HtmlText $BatId
+    "__TECH__"           = Format-HtmlText $BatChem
+    "__DESIGN_WH__"      = Format-Metric $DesignWh " Wh" 1
+    "__FULL_WH__"        = Format-Metric $FullWh " Wh" 1
+    "__DRAW_VOLT__"      = Format-HtmlText $DrawVolt
     "__EVENTS_TABLE__"   = $EventsHtml
-    "__OUT_DISPLAY__"    = Esc $SafeOutDisplay
+    "__OUT_DISPLAY__"    = Format-HtmlText $SafeOutDisplay
 }
 
 $Pattern = [string]::Join("|", ($Map.Keys | ForEach-Object { [regex]::Escape($_) }))
@@ -840,7 +849,7 @@ Move-Item -Path $TmpOut -Destination $OutPath -Force
 
 $Uri = ([System.Uri]$OutPath).AbsoluteUri
 Write-Host "=== BattGuard Diagnostic Report ===" -ForegroundColor Cyan
-Write-Host "Health:  $(Fmt $HealthPct '%' 1)  |  Charge: $(Fmt $ChargePct '%' 0) ($StatusText)"
+Write-Host "Health:  $(Format-Metric $HealthPct '%' 1)  |  Charge: $(Format-Metric $ChargePct '%' 0) ($StatusText)"
 Write-Host "Report:  $OutPath"
 Write-Host "Open:    $Uri"
 

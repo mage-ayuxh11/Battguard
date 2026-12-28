@@ -1,0 +1,203 @@
+#!/usr/bin/env bash
+set -u
+
+get_battery_path() {
+    local bat ps
+    for bat in /sys/class/power_supply/BAT* /sys/class/power_supply/macsmc-battery; do
+        if [ -d "$bat" ]; then
+            echo "$bat"
+            return
+        fi
+    done
+    for ps in /sys/class/power_supply/*; do
+        [ -d "$ps" ] || continue
+        if [ "$(cat "$ps/type" 2>/dev/null || true)" = "Battery" ]; then
+            echo "$ps"
+            return
+        fi
+    done
+}
+
+get_conservation_path() {
+    local p
+    for p in /sys/bus/platform/drivers/ideapad_acpi/*/conservation_mode; do
+        if [ -f "$p" ]; then
+            echo "$p"
+            return
+        fi
+    done
+}
+
+BAT_PATH=$(get_battery_path)
+IDEAPAD_CONSERVATION=$(get_conservation_path)
+LIMIT_CONF="/etc/battguard/limit"
+MODE_CONF="/etc/battguard/mode"
+
+case "${1:-status}" in
+    status)
+        if [ -z "$BAT_PATH" ]; then
+            echo "No battery detected on this system."
+            exit 0
+        fi
+
+        STATUS=$(cat "$BAT_PATH/status" 2>/dev/null || echo "Unknown")
+        CAPACITY=$(cat "$BAT_PATH/capacity" 2>/dev/null || echo "0")
+        CYCLES=$(cat "$BAT_PATH/cycle_count" 2>/dev/null || echo "N/A")
+        [ "$CYCLES" = "0" ] && CYCLES="N/A"
+
+        if [ -f "$BAT_PATH/energy_full" ] && [ -f "$BAT_PATH/energy_full_design" ]; then
+            FULL=$(cat "$BAT_PATH/energy_full" 2>/dev/null || echo 0)
+            DESIGN=$(cat "$BAT_PATH/energy_full_design" 2>/dev/null || echo 0)
+        elif [ -f "$BAT_PATH/charge_full" ] && [ -f "$BAT_PATH/charge_full_design" ]; then
+            FULL=$(cat "$BAT_PATH/charge_full" 2>/dev/null || echo 0)
+            DESIGN=$(cat "$BAT_PATH/charge_full_design" 2>/dev/null || echo 0)
+        else
+            FULL=0
+            DESIGN=0
+        fi
+
+        HEALTH="N/A"
+        if [ "$DESIGN" -gt 0 ] 2>/dev/null; then
+            HEALTH=$(LC_ALL=C awk -v full="$FULL" -v design="$DESIGN" 'BEGIN {printf "%.1f%%", (full/design)*100}')
+        fi
+
+        if [ -f "$BAT_PATH/charge_control_end_threshold" ]; then
+            LIMIT_INFO="$(cat "$BAT_PATH/charge_control_end_threshold" 2>/dev/null || echo "?")%"
+        elif [ -f "$BAT_PATH/charge_stop_threshold" ]; then
+            LIMIT_INFO="$(cat "$BAT_PATH/charge_stop_threshold" 2>/dev/null || echo "?")%"
+        elif [ -n "$IDEAPAD_CONSERVATION" ] && [ -f "$IDEAPAD_CONSERVATION" ]; then
+            MODE=$(cat "$IDEAPAD_CONSERVATION" 2>/dev/null || echo "0")
+            [ "$MODE" = "1" ] && LIMIT_INFO="Conservation Mode ON (~60%)" || LIMIT_INFO="Conservation Mode OFF (100%)"
+        else
+            VENDOR=$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null || echo "Generic")
+            LIMIT_INFO="Managed by BIOS ($VENDOR)"
+        fi
+
+        BOOST_INFO="N/A"
+        if [ -f /sys/devices/system/cpu/intel_pstate/no_turbo ]; then
+            [ "$(cat /sys/devices/system/cpu/intel_pstate/no_turbo)" = "1" ] && BOOST_INFO="Disabled" || BOOST_INFO="Enabled"
+        elif [ -f /sys/devices/system/cpu/cpufreq/boost ]; then
+            [ "$(cat /sys/devices/system/cpu/cpufreq/boost)" = "0" ] && BOOST_INFO="Disabled" || BOOST_INFO="Enabled"
+        fi
+
+        BG_MODE=$(cat "$MODE_CONF" 2>/dev/null || echo "full")
+
+        echo "=== BattGuard Battery Report ==="
+        echo "Device:         $(basename "$BAT_PATH")"
+        echo "Power Status:   $STATUS"
+        echo "Current Charge: ${CAPACITY}%"
+        echo "Battery Health: $HEALTH"
+        echo "Cycle Count:    $CYCLES"
+        echo "Charge Limit:   $LIMIT_INFO"
+        echo "CPU Boost:      $BOOST_INFO"
+        if [ "$BG_MODE" = "game-guard-only" ]; then
+            echo "Mode:           game-guard-only (power profiles/limits external)"
+        fi
+        ;;
+
+    report)
+        shift
+        if ! command -v python3 >/dev/null 2>&1; then
+            echo "BattGuard: python3 is required for battguard report." >&2
+            exit 1
+        fi
+        exec python3 /usr/local/lib/battguard/report.py "$@"
+        ;;
+
+    apply-limit)
+        LIMIT="${2:-85}"
+        if ! [[ "$LIMIT" =~ ^[0-9]+$ ]] || [ "$LIMIT" -lt 50 ] || [ "$LIMIT" -gt 100 ]; then
+            echo "Limit must be a number between 50 and 100." >&2
+            exit 1
+        fi
+
+        if [ -n "$BAT_PATH" ] && [ -f "$BAT_PATH/charge_control_end_threshold" ]; then
+            if [ ! -w "$BAT_PATH/charge_control_end_threshold" ]; then
+                echo "Permission denied writing charge threshold. Run with sudo: sudo battguard apply-limit $LIMIT" >&2
+                exit 1
+            fi
+            if [ -f "$BAT_PATH/charge_control_start_threshold" ]; then
+                START=$(cat "$BAT_PATH/charge_control_start_threshold" 2>/dev/null || echo "0")
+                if [ "$START" -ge "$LIMIT" ] 2>/dev/null; then
+                    echo "$((LIMIT - 5))" > "$BAT_PATH/charge_control_start_threshold" 2>/dev/null || true
+                fi
+            fi
+            if echo "$LIMIT" > "$BAT_PATH/charge_control_end_threshold" 2>/dev/null; then
+                mkdir -p /etc/battguard 2>/dev/null || true
+                echo "$LIMIT" > "$LIMIT_CONF" 2>/dev/null || true
+                echo "Charge threshold set to ${LIMIT}%."
+            else
+                echo "Failed to set charge threshold to ${LIMIT}%." >&2
+                exit 1
+            fi
+        elif [ -n "$BAT_PATH" ] && [ -f "$BAT_PATH/charge_stop_threshold" ]; then
+            if [ ! -w "$BAT_PATH/charge_stop_threshold" ]; then
+                echo "Permission denied writing charge threshold. Run with sudo: sudo battguard apply-limit $LIMIT" >&2
+                exit 1
+            fi
+            if echo "$LIMIT" > "$BAT_PATH/charge_stop_threshold" 2>/dev/null; then
+                mkdir -p /etc/battguard 2>/dev/null || true
+                echo "$LIMIT" > "$LIMIT_CONF" 2>/dev/null || true
+                echo "Charge threshold set to ${LIMIT}%."
+            else
+                echo "Failed to set charge threshold to ${LIMIT}%." >&2
+                exit 1
+            fi
+        elif [ -n "$IDEAPAD_CONSERVATION" ] && [ -f "$IDEAPAD_CONSERVATION" ]; then
+            if [ ! -w "$IDEAPAD_CONSERVATION" ]; then
+                echo "Permission denied writing Conservation Mode. Run with sudo: sudo battguard apply-limit $LIMIT" >&2
+                exit 1
+            fi
+            if [ "$LIMIT" -lt 100 ]; then
+                if echo 1 > "$IDEAPAD_CONSERVATION" 2>/dev/null; then
+                    mkdir -p /etc/battguard 2>/dev/null || true
+                    echo "$LIMIT" > "$LIMIT_CONF" 2>/dev/null || true
+                    echo "Lenovo Conservation Mode enabled (~60% cap)."
+                else
+                    echo "Failed to enable Lenovo Conservation Mode." >&2
+                    exit 1
+                fi
+            else
+                if echo 0 > "$IDEAPAD_CONSERVATION" 2>/dev/null; then
+                    mkdir -p /etc/battguard 2>/dev/null || true
+                    echo "100" > "$LIMIT_CONF" 2>/dev/null || true
+                    echo "Lenovo Conservation Mode disabled (100%)."
+                else
+                    echo "Failed to disable Lenovo Conservation Mode." >&2
+                    exit 1
+                fi
+            fi
+        else
+            echo "No supported kernel charge-threshold sysfs interface found (BIOS-managed)."
+        fi
+        ;;
+
+    set-boost)
+        STATE="${2:-on}"
+        if [ "$STATE" != "on" ] && [ "$STATE" != "off" ]; then
+            echo "Usage: battguard set-boost <on|off>" >&2
+            exit 1
+        fi
+        BOOST_INTEL="/sys/devices/system/cpu/intel_pstate/no_turbo"
+        BOOST_CPUFREQ="/sys/devices/system/cpu/cpufreq/boost"
+        if [ -f "$BOOST_INTEL" ] && [ ! -w "$BOOST_INTEL" ] && [ "$(id -u)" -ne 0 ]; then
+            echo "Permission denied writing CPU boost state. Run with sudo." >&2
+            exit 1
+        fi
+        if [ -f "$BOOST_CPUFREQ" ] && [ ! -w "$BOOST_CPUFREQ" ] && [ "$(id -u)" -ne 0 ]; then
+            echo "Permission denied writing CPU boost state. Run with sudo." >&2
+            exit 1
+        fi
+        if [ "$STATE" = "off" ]; then
+            [ -w "$BOOST_INTEL" ] && echo 1 > "$BOOST_INTEL" 2>/dev/null || true
+            [ -w "$BOOST_CPUFREQ" ] && echo 0 > "$BOOST_CPUFREQ" 2>/dev/null || true
+        else
+            [ -w "$BOOST_INTEL" ] && echo 0 > "$BOOST_INTEL" 2>/dev/null || true
+            [ -w "$BOOST_CPUFREQ" ] && echo 1 > "$BOOST_CPUFREQ" 2>/dev/null || true
+        fi
+        ;;
+
+    *)
+        echo "Usage: battguard [status | report [--open] [--out PATH] [--json] | apply-limit <50-100> | set-boost <on|off>]"
+        ;;
+esac

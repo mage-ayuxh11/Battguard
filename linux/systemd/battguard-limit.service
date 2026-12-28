@@ -1,0 +1,10 @@
+[Unit]
+Description=Apply BattGuard Charge Threshold
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'LIMIT=$(cat /etc/battguard/limit 2>/dev/null || echo 85); exec /usr/local/bin/battguard apply-limit "$LIMIT"'
+
+[Install]
+WantedBy=multi-user.target
