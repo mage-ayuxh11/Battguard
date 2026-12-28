@@ -545,11 +545,13 @@ def svg_capacity_chart(daily, design_mwh):
     else:
         pts_str = " ".join(f"{x:.1f},{y:.1f}" for x, y, _, _, _ in coords)
         area_str = f"{coords[0][0]:.1f},{pad_t + ch:.1f} {pts_str} {coords[-1][0]:.1f},{pad_t + ch:.1f}"
-        dots = [
-            f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3.5" class="series-dot" tabindex="0" data-target="cap-readout" '
-            f'data-tip="{html.escape(f"{day} · {wh:.1f} Wh ({health:.1f}% health)", quote=True)}" />'
-            for x, y, day, health, wh in coords
-        ]
+        dots = []
+        for x, y, day, health, wh in coords:
+            tip = html.escape(f"{day} · {wh:.1f} Wh ({health:.1f}% health)", quote=True)
+            dots.append(
+                f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3.5" class="series-dot" tabindex="0" data-target="cap-readout" '
+                f'data-tip="{tip}" />'
+            )
         label_idxs = sorted({0, n // 2, n - 1})
         xlabels = []
         for idx in label_idxs:
@@ -625,11 +627,14 @@ def svg_recent_chart(upower_pts, rows):
 
     pts_str = " ".join(f"{x_pos(d):.1f},{y_pos(v):.1f}" for d, v, _ in series)
     step = max(1, len(series) // 45)
-    dots = [
-        f'<circle cx="{x_pos(d):.1f}" cy="{y_pos(v):.1f}" r="3.2" class="series-dot-thin" tabindex="0" data-target="rec-readout" '
-        f'data-tip="{html.escape(f"{d.strftime("%b %d %H:%M")} · {v:.0f}% ({st})", quote=True)}" />'
-        for d, v, st in series[::step]
-    ]
+    dots = []
+    for d, v, st in series[::step]:
+        tip_date = d.strftime("%b %d %H:%M")
+        tip = html.escape(f"{tip_date} · {v:.0f}% ({st})", quote=True)
+        dots.append(
+            f'<circle cx="{x_pos(d):.1f}" cy="{y_pos(v):.1f}" r="3.2" class="series-dot-thin" tabindex="0" data-target="rec-readout" '
+            f'data-tip="{tip}" />'
+        )
 
     t_start = series[0][0].strftime("%b %d %H:%M")
     t_mid = series[len(series) // 2][0].strftime("%b %d %H:%M")
