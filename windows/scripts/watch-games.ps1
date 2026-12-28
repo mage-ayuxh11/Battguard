@@ -60,7 +60,9 @@ $Ignore = @(
     "vgc", "vgtray", "vcredist_x64", "vcredist_x86", "dxsetup", "dotnet",
     "zfgamebrowser", "hyp", "nadare", "nadarelauncher", "launcher",
     "eosoverlayrenderer-win64-shipping", "eosoverlayrenderer-win32-shipping",
-    "unins000", "setup", "updater"
+    "unins000", "setup", "updater",
+    "wallpaper_engine", "wallpaper32", "wallpaper64",
+    "losslessscaling", "soundpad", "borderlessgaming", "obs64", "blender"
 )
 $Allowed = New-Object System.Collections.Generic.HashSet[string]
 
@@ -126,7 +128,7 @@ try {
                     try {
                         $null = $m.CloseMainWindow()
                         if (-not $m.WaitForExit(2000)) {
-                            Stop-Process -Id $m.Id -Force -ErrorAction SilentlyContinue
+                            $m.Kill()
                         }
                     } catch {
                         Write-Debug "Target process already exited"

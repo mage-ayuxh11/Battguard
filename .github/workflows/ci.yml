@@ -164,3 +164,15 @@ jobs:
               throw "Expected 30+ days forecast gate message in Windows HTML report."
           }
           Write-Host "Windows --json schema parity and 30-day forecast gate verified."
+
+      - name: Test battguard-run.cmd --force
+        shell: pwsh
+        run: |
+          $out = (& cmd /c windows\bin\battguard-run.cmd --force cmd /c echo ok) | Out-String
+          if ($LASTEXITCODE -ne 0) {
+              throw "battguard-run.cmd --force exited with $LASTEXITCODE"
+          }
+          if ($out.Trim() -ne "ok") {
+              throw "Expected 'ok', got '$($out.Trim())'"
+          }
+          Write-Host "battguard-run.cmd --force passed."
