@@ -40,6 +40,8 @@ def write_proc_entry(
     ppid: int = 1,
     starttime: str = "1000",
     exe_target: Path = None,
+    uid: int = 1000,
+    environ: bytes = b"",
 ) -> Path:
     pdir = proc_root / str(pid)
     pdir.mkdir(parents=True, exist_ok=True)
@@ -49,6 +51,8 @@ def write_proc_entry(
     # /proc/<pid>/stat: pid (comm) state ppid pgrp ... field22(starttime at index 19 after ') ')
     rest = ["S", str(ppid)] + ["0"] * 17 + [starttime]
     (pdir / "stat").write_text(f"{pid} ({comm}) " + " ".join(rest), encoding="utf-8")
+    (pdir / "status").write_text(f"Name:\t{comm}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n", encoding="utf-8")
+    (pdir / "environ").write_bytes(environ)
     if exe_target is not None:
         (pdir / "exe").symlink_to(exe_target)
     return pdir
@@ -122,6 +126,19 @@ class TestPowerSupplyFixtures(unittest.TestCase):
             (ps_root / "ucsi-source-psy-USBC000:001" / "online").write_text("0", encoding="utf-8")
             self.assertTrue(watch.on_battery(ps_root))
             self.assertFalse(report.is_ac_online(bat, ps_root))
+
+    def test_peripheral_device_scope_battery_ignored(self):
+        with tempfile.TemporaryDirectory() as td:
+            ps_root = Path(td)
+            # Desktop PC with wireless mouse (scope=Device) discharging and no AC adapter
+            write_ps_node(
+                ps_root,
+                "hidpp_battery_0",
+                {"type": "Battery", "scope": "Device\n", "status": "Discharging", "capacity": "55"},
+            )
+            self.assertFalse(watch.on_battery(ps_root))
+            self.assertIsNone(report.find_battery(ps_root))
+            self.assertTrue(report.is_ac_online(None, ps_root))
 
 
 class TestWatcherDetection(unittest.TestCase):
@@ -322,6 +339,122 @@ class TestWatcherDetection(unittest.TestCase):
 
                     with mock.patch.object(watch.subprocess, "run", return_value=SimpleNamespace(returncode=1)):
                         self.assertFalse(watch.prompt_user("SilverPalace", run_user_dir=run_user))
+
+    def test_prompt_user_fallback_and_uid_targeting(self):
+        with tempfile.TemporaryDirectory() as td:
+            run_user = Path(td)
+            (run_user / "1000").mkdir()
+            (run_user / "1000" / "wayland-0").write_text("", encoding="utf-8")
+            (run_user / "1001").mkdir()
+            (run_user / "1001" / "wayland-0").write_text("", encoding="utf-8")
+
+            calls = []
+
+            def fake_run(cmd, **kwargs):
+                calls.append(cmd)
+                if "zenity" in " ".join(cmd):
+                    return SimpleNamespace(returncode=255, stdout="")
+                return SimpleNamespace(returncode=1)
+
+            with mock.patch.object(
+                watch.subprocess,
+                "check_output",
+                side_effect=lambda c, **kw: f"user{c[-1]}\n",
+            ):
+                with mock.patch.object(
+                    watch.shutil,
+                    "which",
+                    side_effect=lambda b: f"/usr/bin/{b}" if b in ("zenity", "kdialog") else None,
+                ):
+                    with mock.patch.object(watch.subprocess, "run", side_effect=fake_run):
+                        decision = watch.prompt_user("Minecraft (Java)", owner_uid=1001, run_user_dir=run_user)
+                        self.assertFalse(decision)
+                        self.assertGreaterEqual(len(calls), 2)
+                        # Owning UID session (1001 -> user1001) must be tried before 1000
+                        self.assertIn("user1001", calls[0])
+                        self.assertIn("zenity", " ".join(calls[0]))
+                        self.assertIn("user1001", calls[1])
+                        self.assertIn("kdialog", " ".join(calls[1]))
+
+    def test_native_linux_java_minecraft_vs_generic_java(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            proc_root = root / "proc"
+            games_list = root / "games.list"
+            games_list.write_text("", encoding="utf-8")
+
+            write_proc_entry(
+                proc_root,
+                401,
+                ["/usr/bin/java", "-Xmx4G", "-jar", "/home/u/.minecraft/libraries/lwjgl/minecraft.jar"],
+                "java",
+                ppid=1,
+            )
+            write_proc_entry(
+                proc_root,
+                402,
+                ["/usr/bin/java", "-jar", "/opt/gradle/gradle-daemon.jar"],
+                "java",
+                ppid=1,
+            )
+            write_proc_entry(
+                proc_root,
+                403,
+                ["/usr/bin/java", "-jar", "/opt/eclipse/plugins/org.eclipse.equinox.launcher.jar"],
+                "java",
+                ppid=1,
+            )
+
+            found = watch.scan_games(proc_root=proc_root, games_list=games_list)
+            self.assertEqual(found, [(401, "bin:minecraft-java", "Minecraft (Java)")])
+
+    def test_battguard_allowed_env_skips_entire_steam_game_tree(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            proc_root = root / "proc"
+            games_list = root / "games.list"
+            games_list.write_text("", encoding="utf-8")
+
+            write_proc_entry(proc_root, 100, ["/usr/bin/steam"], "steam", ppid=1, starttime="10")
+            # Steam reaper parent of battguard-run -> wrapper/game carrying BATTGUARD_ALLOWED=1 -> child .exe
+            write_proc_entry(
+                proc_root,
+                200,
+                ["/usr/bin/reaper", "SteamLaunch", "AppId=730", "--", "battguard-run", "proton"],
+                "reaper",
+                ppid=100,
+                starttime="20",
+            )
+            write_proc_entry(
+                proc_root,
+                201,
+                ["/bin/sh", "launch.sh"],
+                "sh",
+                ppid=200,
+                starttime="21",
+                environ=b"PATH=/usr/bin\x00BATTGUARD_ALLOWED=1\x00",
+            )
+            write_proc_entry(
+                proc_root,
+                202,
+                ["wine64", "Z:\\Games\\SilverPalace-Win64-Shipping.exe -dx12"],
+                "wine64",
+                ppid=201,
+                starttime="22",
+                environ=b"BATTGUARD_ALLOWED=1\x00",
+            )
+            # Sibling Steam game without BATTGUARD_ALLOWED=1 must still be detected
+            write_proc_entry(
+                proc_root,
+                300,
+                ["/usr/bin/reaper", "SteamLaunch", "AppId=570", "--", "dota2"],
+                "reaper",
+                ppid=100,
+                starttime="30",
+            )
+
+            found = watch.scan_games(proc_root=proc_root, games_list=games_list)
+            self.assertEqual(found, [(300, "steam:AppId=570", "Steam Game (AppId=570)")])
 
     def test_terminate_game_targets_aborts_on_ac_and_pid_reuse(self):
         with tempfile.TemporaryDirectory() as td:
