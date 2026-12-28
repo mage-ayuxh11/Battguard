@@ -55,17 +55,19 @@ if [ "$BG_MODE" != "game-guard-only" ] && [ -f "$PREINSTALL_ENV" ]; then
     fi
 fi
 
+systemctl disable --now battguard-boot.service >/dev/null 2>&1 || true
 systemctl disable --now battguard-limit.service >/dev/null 2>&1 || true
 systemctl disable --now battguard-watch.service >/dev/null 2>&1 || true
 systemctl disable --now battguard-log.timer >/dev/null 2>&1 || true
 
+rm -f /etc/systemd/system/battguard-boot.service
 rm -f /etc/systemd/system/battguard-limit.service
 rm -f /etc/systemd/system/battguard-watch.service
 rm -f /etc/systemd/system/battguard-log.service
 rm -f /etc/systemd/system/battguard-log.timer
 rm -f /etc/udev/rules.d/99-battguard.rules
 rm -f /usr/local/bin/battguard /usr/local/bin/battguard-run /usr/local/bin/battguard-event /usr/local/bin/battguard-watch
-rm -f /run/battguard.state /run/battguard.lock /run/battguard-allowed.list /run/battguard-prev-profile
+rm -f /run/battguard.state /run/battguard.lock /run/battguard-allowed.list /run/battguard-prev-profile /run/battguard-prev-boost
 rm -f /etc/battguard/limit /etc/battguard/mode /etc/battguard/preinstall.env /etc/battguard/games.list
 rmdir /etc/battguard 2>/dev/null || true
 rm -rf /usr/local/lib/battguard

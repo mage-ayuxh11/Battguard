@@ -12,16 +12,24 @@ if [ "$#" -eq 0 ]; then
     exit 1
 fi
 
+is_device_scope() {
+    local ps="$1" scope
+    [ -f "$ps/scope" ] || return 1
+    scope=$(tr -d '[:space:]' < "$ps/scope" 2>/dev/null || true)
+    [ "$scope" = "Device" ]
+}
+
 BAT_PATH=""
 for bat in /sys/class/power_supply/BAT* /sys/class/power_supply/macsmc-battery; do
-    if [ -d "$bat" ]; then
-        BAT_PATH="$bat"
-        break
-    fi
+    [ -d "$bat" ] || continue
+    is_device_scope "$bat" && continue
+    BAT_PATH="$bat"
+    break
 done
 if [ -z "$BAT_PATH" ]; then
     for ps in /sys/class/power_supply/*; do
         [ -d "$ps" ] || continue
+        is_device_scope "$ps" && continue
         if [ "$(cat "$ps/type" 2>/dev/null || true)" = "Battery" ]; then
             BAT_PATH="$ps"
             break
@@ -29,30 +37,46 @@ if [ -z "$BAT_PATH" ]; then
     done
 fi
 
-# Desktop PC or no battery detected: always allow launch
-if [ -z "$BAT_PATH" ] || [ "$FORCE" -eq 1 ]; then
+# Desktop PC or no system battery detected: always allow launch
+if [ -z "$BAT_PATH" ]; then
     exec "$@"
 fi
 
-STATUS=$(cat "$BAT_PATH/status" 2>/dev/null || echo "Unknown")
+if [ "$FORCE" -eq 1 ]; then
+    export BATTGUARD_ALLOWED=1
+    exec "$@"
+fi
+
 ON_BATT=0
-if [ "$STATUS" = "Discharging" ]; then
-    ON_BATT=1
+FOUND_AC=0
+AC_ONLINE=0
+for ps in /sys/class/power_supply/*; do
+    [ -f "$ps/online" ] || continue
+    is_device_scope "$ps" && continue
+    ptype=$(cat "$ps/type" 2>/dev/null || true)
+    if [ "$ptype" = "Mains" ] || [ "$ptype" = "USB" ] || [ "$ptype" = "USB_PD" ]; then
+        FOUND_AC=1
+        if [ "$(cat "$ps/online" 2>/dev/null || echo 0)" = "1" ]; then
+            AC_ONLINE=1
+            break
+        fi
+    fi
+done
+if [ "$FOUND_AC" -eq 1 ]; then
+    [ "$AC_ONLINE" -eq 0 ] && ON_BATT=1
 else
-    FOUND_AC=0
-    AC_ONLINE=0
     for ps in /sys/class/power_supply/*; do
-        [ -f "$ps/online" ] || continue
-        ptype=$(cat "$ps/type" 2>/dev/null || true)
-        if [ "$ptype" = "Mains" ] || [ "$ptype" = "USB" ] || [ "$ptype" = "USB_PD" ]; then
-            FOUND_AC=1
-            if [ "$(cat "$ps/online" 2>/dev/null || echo 0)" = "1" ]; then
-                AC_ONLINE=1
-                break
-            fi
+        [ -d "$ps" ] || continue
+        is_device_scope "$ps" && continue
+        case "${ps##*/}" in
+            BAT*|macsmc-battery) ;;
+            *) [ "$(cat "$ps/type" 2>/dev/null || true)" = "Battery" ] || continue ;;
+        esac
+        if [ "$(cat "$ps/status" 2>/dev/null || echo "")" = "Discharging" ]; then
+            ON_BATT=1
+            break
         fi
     done
-    [ "$FOUND_AC" -eq 1 ] && [ "$AC_ONLINE" -eq 0 ] && ON_BATT=1
 fi
 
 if [ "$ON_BATT" -eq 1 ]; then
@@ -63,12 +87,30 @@ Do you want to play on battery anyway?"
     PROMPTED=0
     if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
         if command -v kdialog >/dev/null 2>&1; then
-            PROMPTED=1
-            kdialog --title "BattGuard: On Battery" --warningyesno "$MSG" --yes-label "Play on Battery Anyway" --no-label "Cancel (Plug In)" >/dev/null 2>&1 && ALLOW=1
-        elif command -v zenity >/dev/null 2>&1; then
-            PROMPTED=1
-            zenity --question --modal --title="BattGuard: On Battery" --text="$MSG" --ok-label="Play on Battery Anyway" --cancel-label="Cancel (Plug In)" --default-cancel >/dev/null 2>&1 && ALLOW=1
-        elif command -v notify-send >/dev/null 2>&1; then
+            set +e
+            kdialog --title "BattGuard: On Battery" --warningyesno "$MSG" --yes-label "Play on Battery Anyway" --no-label "Cancel (Plug In)" >/dev/null 2>&1
+            RC=$?
+            set -e
+            if [ "$RC" -eq 0 ]; then
+                PROMPTED=1
+                ALLOW=1
+            elif [ "$RC" -eq 1 ] || [ "$RC" -eq 2 ]; then
+                PROMPTED=1
+            fi
+        fi
+        if [ "$PROMPTED" -eq 0 ] && command -v zenity >/dev/null 2>&1; then
+            set +e
+            zenity --question --modal --title="BattGuard: On Battery" --text="$MSG" --ok-label="Play on Battery Anyway" --cancel-label="Cancel (Plug In)" --default-cancel >/dev/null 2>&1
+            RC=$?
+            set -e
+            if [ "$RC" -eq 0 ]; then
+                PROMPTED=1
+                ALLOW=1
+            elif [ "$RC" -eq 1 ] || [ "$RC" -eq 5 ]; then
+                PROMPTED=1
+            fi
+        fi
+        if [ "$PROMPTED" -eq 0 ] && command -v notify-send >/dev/null 2>&1; then
             notify-send -u critical -i battery-caution "BattGuard: Launch Blocked" "Charger unplugged! Use 'battguard-run --force <cmd>' to play on battery." 2>/dev/null || true
         fi
     fi
@@ -81,6 +123,7 @@ Do you want to play on battery anyway?"
         echo "[BattGuard] Launch cancelled while on battery." >&2
         exit 1
     fi
+    export BATTGUARD_ALLOWED=1
 fi
 
 exec "$@"

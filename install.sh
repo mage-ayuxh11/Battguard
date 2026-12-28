@@ -44,6 +44,7 @@ LINUX_FILES=(
     "linux/bin/battguard-report.py"
     "linux/config/games.list"
     "linux/udev/99-battguard.rules"
+    "linux/systemd/battguard-boot.service"
     "linux/systemd/battguard-limit.service"
     "linux/systemd/battguard-watch.service"
     "linux/systemd/battguard-log.service"
@@ -86,10 +87,11 @@ snapshot_preinstall_state() {
     local env_file="/etc/battguard/preinstall.env"
     [ -f "$env_file" ] && return 0
 
-    local pre_limit="" pre_intel="" pre_boost="" bat ps cons_path cons_val
+    local pre_limit="" pre_intel="" pre_boost="" bat ps cons_path cons_val candidate
     bat=""
     for candidate in /sys/class/power_supply/BAT* /sys/class/power_supply/macsmc-battery; do
         if [ -d "$candidate" ]; then
+            [ -f "$candidate/scope" ] && [ "$(tr -d '[:space:]' < "$candidate/scope" 2>/dev/null || true)" = "Device" ] && continue
             bat="$candidate"
             break
         fi
@@ -97,6 +99,7 @@ snapshot_preinstall_state() {
     if [ -z "$bat" ]; then
         for ps in /sys/class/power_supply/*; do
             [ -d "$ps" ] || continue
+            [ -f "$ps/scope" ] && [ "$(tr -d '[:space:]' < "$ps/scope" 2>/dev/null || true)" = "Device" ] && continue
             if [ "$(cat "$ps/type" 2>/dev/null || true)" = "Battery" ]; then
                 bat="$ps"
                 break
@@ -203,6 +206,7 @@ fi
 chmod 0644 /etc/battguard/mode
 
 install -m 0644 "$SRC_DIR/linux/udev/99-battguard.rules" /etc/udev/rules.d/99-battguard.rules
+install -m 0644 "$SRC_DIR/linux/systemd/battguard-boot.service" /etc/systemd/system/battguard-boot.service
 install -m 0644 "$SRC_DIR/linux/systemd/battguard-watch.service" /etc/systemd/system/battguard-watch.service
 install -m 0644 "$SRC_DIR/linux/systemd/battguard-log.service" /etc/systemd/system/battguard-log.service
 install -m 0644 "$SRC_DIR/linux/systemd/battguard-log.timer" /etc/systemd/system/battguard-log.timer
@@ -211,11 +215,49 @@ if [ "$GAME_GUARD_ONLY" -eq 1 ]; then
     systemctl disable --now battguard-limit.service >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/battguard-limit.service
 else
+    # Warn clearly if IdeaPad conservation_mode (~60%) is the only writable charge control
+    HAS_STD_THRESHOLD=0
+    for ps in /sys/class/power_supply/*; do
+        [ -d "$ps" ] || continue
+        [ -f "$ps/scope" ] && [ "$(tr -d '[:space:]' < "$ps/scope" 2>/dev/null || true)" = "Device" ] && continue
+        if [ -w "$ps/charge_control_end_threshold" ] || [ -w "$ps/charge_stop_threshold" ]; then
+            HAS_STD_THRESHOLD=1
+            break
+        fi
+    done
+    if [ "$HAS_STD_THRESHOLD" -eq 0 ]; then
+        for cons_path in /sys/bus/platform/drivers/ideapad_acpi/*/conservation_mode; do
+            if [ -w "$cons_path" ]; then
+                echo "Notice: Lenovo IdeaPad hardware only supports Conservation Mode (~60% cap, not 85%)."
+                if [ ! -f /etc/battguard/limit ]; then
+                    if [ -t 0 ]; then
+                        printf "Enable 60%% (Lenovo Conservation Mode)? [Y/n]: "
+                        read -r CONS_ANS
+                        case "$CONS_ANS" in
+                            [nN]|[nN][oO])
+                                printf '100\n' > /etc/battguard/limit
+                                echo "  Keeping 100% (Conservation Mode disabled)."
+                                ;;
+                            *)
+                                printf '60\n' > /etc/battguard/limit
+                                echo "  Recording 60% (Lenovo Conservation Mode)."
+                                ;;
+                        esac
+                    else
+                        printf '60\n' > /etc/battguard/limit
+                        echo "  Recording 60% (Lenovo Conservation Mode); run 'sudo battguard apply-limit 100' to disable."
+                    fi
+                fi
+                break
+            fi
+        done
+    fi
     install -m 0644 "$SRC_DIR/linux/systemd/battguard-limit.service" /etc/systemd/system/battguard-limit.service
 fi
 
 systemctl daemon-reload 2>/dev/null || true
 systemctl disable --now battguard-watch.service 2>/dev/null || true
+systemctl enable battguard-boot.service >/dev/null 2>&1 || true
 systemctl enable --now battguard-log.timer 2>/dev/null || true
 if [ "$GAME_GUARD_ONLY" -eq 0 ]; then
     systemctl enable --now battguard-limit.service >/dev/null 2>&1 || true

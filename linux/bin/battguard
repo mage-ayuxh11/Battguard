@@ -82,7 +82,7 @@ case "${1:-status}" in
             LIMIT_INFO="$(cat "$BAT_PATH/charge_stop_threshold" 2>/dev/null || echo "?")%"
         elif [ -n "$IDEAPAD_CONSERVATION" ] && [ -f "$IDEAPAD_CONSERVATION" ]; then
             MODE=$(cat "$IDEAPAD_CONSERVATION" 2>/dev/null || echo "0")
-            [ "$MODE" = "1" ] && LIMIT_INFO="Conservation Mode ON (~60%)" || LIMIT_INFO="Conservation Mode OFF (100%)"
+            [ "$MODE" = "1" ] && LIMIT_INFO="60% (Lenovo Conservation Mode)" || LIMIT_INFO="100% (Lenovo Conservation Mode OFF)"
         else
             VENDOR=$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null || echo "Generic")
             LIMIT_INFO="Managed by BIOS ($VENDOR)"
@@ -178,8 +178,8 @@ case "${1:-status}" in
             if [ "$LIMIT" -lt 100 ]; then
                 if echo 1 > "$IDEAPAD_CONSERVATION" 2>/dev/null; then
                     mkdir -p /etc/battguard 2>/dev/null || true
-                    echo "$LIMIT" > "$LIMIT_CONF" 2>/dev/null || true
-                    echo "Lenovo Conservation Mode enabled (~60% cap)."
+                    echo "60" > "$LIMIT_CONF" 2>/dev/null || true
+                    echo "Charge threshold set to 60% (Lenovo Conservation Mode)."
                 else
                     echo "Failed to enable Lenovo Conservation Mode." >&2
                     exit 1

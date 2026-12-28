@@ -1,0 +1,10 @@
+[Unit]
+Description=BattGuard Boot Power State Check
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/battguard-event
+
+[Install]
+WantedBy=multi-user.target

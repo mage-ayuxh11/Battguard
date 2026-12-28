@@ -50,6 +50,8 @@ EXE_TOKEN_RE = re.compile(
     re.IGNORECASE,
 )
 
+MINECRAFT_JAVA_RE = re.compile(r"(minecraft|lwjgl|mojang)", re.IGNORECASE)
+
 
 def _is_device_scope(ps: Path) -> bool:
     scope_file = ps / "scope"
@@ -145,7 +147,6 @@ def _has_runtime_signature(parts, comm: str = "", exe_path: str = "") -> bool:
     for candidate in (cmd_tok, comm, clean_exe):
         if _matches_runtime_name(candidate):
             return True
-    # Also recognize Wine/Proton/Nadare/umu runner directories in the executable path itself
     for path_cand in (cmd_tok, clean_exe):
         norm = path_cand.replace("\\", "/").lower()
         if any(f"/{rt}/" in norm for rt in ("wine", "proton", "pressure-vessel", "umu", "nadare", "lutris", "heroic", "bottles")):
@@ -179,6 +180,11 @@ def extract_game_exe(parts, ignore_exe=IGNORE_EXE, is_wine_runtime=None, comm: s
     return None
 
 
+def _is_java_binary(cmd_tok: str, comm: str, exe_base: str) -> bool:
+    cmd_base = os.path.basename(cmd_tok.replace("\\", "/").strip().strip("\"'")).lower()
+    return any(b == "java" for b in (cmd_base, comm.lower(), exe_base.lower()) if b)
+
+
 def detect_game_from_process(
     pid: int,
     parts,
@@ -207,6 +213,11 @@ def detect_game_from_process(
 
     clean_exe = exe_path.removesuffix(" (deleted)").strip() if exe_path else ""
     exe_base = os.path.basename(clean_exe) if clean_exe else ""
+
+    cmd_tok = _command_token(parts_list)
+    if _is_java_binary(cmd_tok, comm, exe_base) and MINECRAFT_JAVA_RE.search(cmdline):
+        return (pid, "bin:minecraft-java", "Minecraft (Java)")
+
     if exe_base and exe_base.lower() in custom:
         return (pid, f"bin:{exe_base.lower()}", exe_base)
 
@@ -229,6 +240,22 @@ def _parse_proc_stat(stat_text: str):
         return None, ""
     starttime = fields[19] if len(fields) > 19 else ""
     return ppid, starttime
+
+
+def _get_proc_uid(pid: int, proc_root: Path = Path("/proc")):
+    try:
+        status_text = (proc_root / str(pid) / "status").read_text(errors="ignore")
+    except OSError:
+        return None
+    return _read_proc_uid(status_text)
+
+
+def _has_battguard_allowed_env(pdir: Path) -> bool:
+    try:
+        raw = (pdir / "environ").read_bytes()
+    except OSError:
+        return False
+    return b"BATTGUARD_ALLOWED=1" in raw.split(b"\x00")
 
 
 def _get_proc_starttime(pid: int, proc_root: Path = Path("/proc")) -> str:
@@ -259,6 +286,15 @@ def _has_runtime_ancestor(pid: int, proc_table: dict, memo: dict) -> bool:
     for v in visited:
         memo[v] = False
     return False
+
+
+def _read_proc_uid(status_text: str):
+    for line in status_text.splitlines():
+        if line.startswith("Uid:"):
+            parts = line.split()
+            if len(parts) >= 2 and parts[1].isdigit():
+                return int(parts[1])
+    return None
 
 
 def scan_games_detailed(proc_root: Path = Path("/proc"), games_list: Path = GAMES_LIST):
@@ -300,9 +336,11 @@ def scan_games_detailed(proc_root: Path = Path("/proc"), games_list: Path = GAME
             "comm": comm,
             "exe_path": exe_path,
             "ppid": ppid,
+            "env_allowed": _has_battguard_allowed_env(pdir),
         }
 
     runtime_memo = {}
+    all_detected = []
     for pid, info in proc_table.items():
         if not info["parts"]:
             continue
@@ -316,7 +354,20 @@ def scan_games_detailed(proc_root: Path = Path("/proc"), games_list: Path = GAME
             is_wine_runtime=is_rt,
         )
         if hit:
-            found.append(hit)
+            all_detected.append(hit)
+
+    # Skip any full game tree where any process (parent, child, or wrapper) carries BATTGUARD_ALLOWED=1
+    env_allowed_keys = set()
+    env_allowed_pids = set()
+    for pid, info in proc_table.items():
+        if info["env_allowed"]:
+            allow_process_tree(pid, all_detected, ppid_map, starttimes, env_allowed_keys, env_allowed_pids)
+
+    found = [
+        (pid, key, name)
+        for pid, key, name in all_detected
+        if key not in env_allowed_keys and not _is_pid_allowed(pid, ppid_map, starttimes, env_allowed_pids)
+    ]
     return found, ppid_map, starttimes
 
 
@@ -466,8 +517,8 @@ def find_xauthority(runtime_dir, uname):
     return ""
 
 
-def prompt_user(game_name, run_user_dir: Path = Path("/run/user")):
-    """Prompt the desktop user. Only an explicit 'Close Game' click returns False."""
+def prompt_user(game_name, owner_uid=None, run_user_dir: Path = Path("/run/user")):
+    """Prompt the desktop user (targeting owner_uid first). Only explicit 'Close Game' click returns False."""
     msg = (
         f"AC Charger is UNPLUGGED! ({game_name})\n\n"
         "Plug in your adapter first to protect your battery.\n\n"
@@ -478,9 +529,19 @@ def prompt_user(game_name, run_user_dir: Path = Path("/run/user")):
     zenity_bin = shutil.which("zenity")
     kdialog_bin = shutil.which("kdialog")
     notify_bin = shutil.which("notify-send")
+
+    candidates = []
+    if owner_uid is not None and int(owner_uid) >= 1000:
+        owner_dir = run_user_dir / str(owner_uid)
+        if owner_dir.is_dir():
+            candidates.append(owner_dir)
     for d in sorted(run_user_dir.iterdir()):
         if not d.name.isdigit() or int(d.name) < 1000:
             continue
+        if d not in candidates:
+            candidates.append(d)
+
+    for d in candidates:
         try:
             uname = subprocess.check_output(["id", "-nu", d.name], text=True).strip()
         except Exception:
@@ -498,6 +559,7 @@ def prompt_user(game_name, run_user_dir: Path = Path("/run/user")):
             xauth = find_xauthority(d, uname)
             if xauth:
                 env_args.append(f"XAUTHORITY={xauth}")
+
         if zenity_bin:
             cmd = [
                 "runuser", "-u", uname, "--", "env", *env_args,
@@ -508,9 +570,9 @@ def prompt_user(game_name, run_user_dir: Path = Path("/run/user")):
                 "--extra-button=Close Game (Plug In)",
             ]
             res = subprocess.run(cmd, capture_output=True, text=True)
-            if (res.stdout or "").strip() == "Close Game (Plug In)":
-                return False
-            return True
+            if res.returncode in (0, 1, 5):
+                return (res.stdout or "").strip() != "Close Game (Plug In)"
+
         if kdialog_bin:
             cmd = [
                 "runuser", "-u", uname, "--", "env", *env_args,
@@ -521,7 +583,9 @@ def prompt_user(game_name, run_user_dir: Path = Path("/run/user")):
                 "--cancel-label", "Keep Playing",
             ]
             rc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
-            return rc != 1
+            if rc in (0, 1, 2):
+                return rc != 1
+
         if notify_bin:
             cmd = [
                 "runuser", "-u", uname, "--", "env", *env_args,
@@ -529,8 +593,9 @@ def prompt_user(game_name, run_user_dir: Path = Path("/run/user")):
                 "BattGuard: Gaming on Battery",
                 f"{game_name} is running on battery! Install zenity or kdialog for interactive prompts.",
             ]
-            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return True
+            res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if res.returncode == 0:
+                return True
     return True
 
 
@@ -546,7 +611,7 @@ def main():
         ]
         if unhandled:
             pid, key, name = unhandled[0]
-            if prompt_user(name):
+            if prompt_user(name, owner_uid=_get_proc_uid(pid)):
                 allow_process_tree(pid, detected, ppid_map, starttimes, allowed_keys, allowed_pids)
             else:
                 terminate_game_targets(key, unhandled, starttimes)
