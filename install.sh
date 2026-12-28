@@ -15,7 +15,7 @@ for arg in "$@"; do
             echo "                      modifying charge thresholds, CPU boost, or power profiles."
             echo ""
             echo "Environment:"
-            echo "  BATTGUARD_REF       Git ref/tag to fetch when run standalone (default: v2.0.1)"
+            echo "  BATTGUARD_REF       Git ref/tag to fetch when run standalone (default: v2.0.2)"
             echo "  BATTGUARD_REPO      GitHub owner/repo (default: mage-ayuxh11/Battguard)"
             exit 0
             ;;
@@ -33,7 +33,7 @@ if [ "${EUID}" -ne 0 ]; then
 fi
 
 BATTGUARD_REPO="${BATTGUARD_REPO:-mage-ayuxh11/Battguard}"
-BATTGUARD_REF="${BATTGUARD_REF:-v2.0.1}"
+BATTGUARD_REF="${BATTGUARD_REF:-v2.0.2}"
 RAW_BASE="https://raw.githubusercontent.com/${BATTGUARD_REPO}/${BATTGUARD_REF}"
 
 LINUX_FILES=(
@@ -181,7 +181,7 @@ if [ "${#ACTIVE_PM[@]}" -gt 0 ]; then
     fi
 fi
 
-echo "Installing BattGuard (Zero-Overhead Battery Guard)..."
+echo "Installing BattGuard (0% CPU/RAM idle on AC)..."
 
 install -d /etc/battguard /usr/local/bin /usr/local/lib/battguard /var/lib/battguard
 if [ "$GAME_GUARD_ONLY" -eq 0 ]; then
@@ -232,7 +232,7 @@ else
                 if [ ! -f /etc/battguard/limit ]; then
                     if [ -t 0 ]; then
                         printf "Enable 60%% (Lenovo Conservation Mode)? [Y/n]: "
-                        read -r CONS_ANS
+                        read -r CONS_ANS || CONS_ANS=""
                         case "$CONS_ANS" in
                             [nN]|[nN][oO])
                                 printf '100\n' > /etc/battguard/limit

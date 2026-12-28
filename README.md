@@ -44,30 +44,30 @@
 </div>
 
 > [!IMPORTANT]
-> **Runtime Overhead:** 0% CPU/RAM on AC power; lightweight 3s `/proc` watcher only while unplugged (Linux `udev` + `battguard-watch.service`, Windows Kernel-Power Event ID `105` + `BattGuard-Watch`).
+> **Runtime Overhead:** 0% CPU/RAM idle on AC (event-driven `udev` / Event `105` + daily log timer); lightweight 3s `/proc` watcher only while unplugged.
 
 ---
 
-## Quick Install (`v2.0.1`)
+## Quick Install (`v2.0.2`)
 
-Both standalone installers fetch files from the pinned `v2.0.1` release tag and verify every downloaded script against `SHA256SUMS` before installing.
+Both standalone installers fetch files from the pinned `v2.0.2` release tag and verify download integrity/corruption against `SHA256SUMS` before installing (note: `SHA256SUMS` checks download integrity rather than cryptographic code signing).
 
 ### Linux (CachyOS, Arch, Ubuntu, Debian, Fedora, Mint)
 ```bash
-curl -fsSL https://raw.githubusercontent.com/mage-ayuxh11/Battguard/v2.0.1/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/mage-ayuxh11/Battguard/v2.0.2/install.sh | sudo bash
 ```
 
 **Game-Guard-Only Mode** *(recommended if you already use TLP, tuned, auto-cpufreq, or asusctl)*:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/mage-ayuxh11/Battguard/v2.0.1/install.sh | sudo bash -s -- --game-guard-only
+curl -fsSL https://raw.githubusercontent.com/mage-ayuxh11/Battguard/v2.0.2/install.sh | sudo bash -s -- --game-guard-only
 ```
 
 ### Windows 10 & 11
-**Easiest (No Terminal):** Download `Install-BattGuard.bat` from the [**v2.0.1 Release**](https://github.com/mage-ayuxh11/Battguard/releases/tag/v2.0.1) and double-click it.
+**Easiest (No Terminal):** Download `Install-BattGuard.bat` from the [**v2.0.2 Release**](https://github.com/mage-ayuxh11/Battguard/releases/tag/v2.0.2) and double-click it.
 
 **Or via PowerShell (Run as Administrator):**
 ```powershell
-irm https://raw.githubusercontent.com/mage-ayuxh11/Battguard/v2.0.1/install.ps1 | iex
+irm https://raw.githubusercontent.com/mage-ayuxh11/Battguard/v2.0.2/install.ps1 | iex
 ```
 
 > [!NOTE]
@@ -79,7 +79,7 @@ irm https://raw.githubusercontent.com/mage-ayuxh11/Battguard/v2.0.1/install.ps1 
 
 **Linux:**
 ```bash
-git clone --branch v2.0.1 --depth 1 https://github.com/mage-ayuxh11/Battguard.git
+git clone --branch v2.0.2 --depth 1 https://github.com/mage-ayuxh11/Battguard.git
 cd Battguard
 sha256sum -c SHA256SUMS
 sudo bash install.sh          # or: sudo bash install.sh --game-guard-only
@@ -87,7 +87,7 @@ sudo bash install.sh          # or: sudo bash install.sh --game-guard-only
 
 **Windows (Admin PowerShell):**
 ```powershell
-git clone --branch v2.0.1 --depth 1 https://github.com/mage-ayuxh11/Battguard.git
+git clone --branch v2.0.2 --depth 1 https://github.com/mage-ayuxh11/Battguard.git
 cd Battguard
 Get-FileHash .\install.ps1 -Algorithm SHA256
 # Compare against SHA256SUMS, then run:
@@ -131,7 +131,7 @@ BattGuard is **not** a replacement for comprehensive Linux power-tuning daemons 
 
 ## Privilege Model & Security
 
-- **Checksum-verified standalone installs:** Both `install.sh` and `install.ps1` download `SHA256SUMS` from the pinned release ref (`BATTGUARD_REF`, default `v2.0.1`) and verify every file before copying to system paths.
+- **Integrity-verified standalone installs:** Both `install.sh` and `install.ps1` download `SHA256SUMS` from the pinned release ref (`BATTGUARD_REF`, default `v2.0.2`) and verify download integrity/corruption before copying to system paths (not cryptographic code signing; inspect scripts locally when in doubt).
 - **Linux:** Root (`sudo`) is required during install/uninstall for `/etc/udev/rules.d`, `/etc/systemd/system`, `/usr/local/bin`, and writing kernel sysfs thresholds. `battguard-watch` drops to the logged-in desktop session via `runuser` for GUI dialogs (`zenity --modal`, `kdialog`, `notify-send`).
 - **Windows:** Admin elevation is required during install/uninstall for Machine `PATH`, Task Scheduler registration, and backing up/updating `powercfg` DC values. `BattGuard-Watch` runs at **`-RunLevel Limited`** (standard user privilege; sufficient to prompt and close user-owned games), and `icacls` restricts write permissions on `%ProgramData%\BattGuard` to `SYSTEM` and `Administrators` (standard users have read/execute only).
 
@@ -140,10 +140,10 @@ BattGuard is **not** a replacement for comprehensive Linux power-tuning daemons 
 ## Repository Structure
 
 ```text
-├── install.sh / uninstall.sh         # Thin Linux installer & uninstaller (SHA256-verified)
-├── install.ps1 / uninstall.ps1       # Thin Windows installer & uninstaller (SHA256-verified + backup restore)
-├── Install-BattGuard.bat             # Double-click Windows v2.0.0 launcher
-├── Uninstall-BattGuard.bat           # Double-click Windows v2.0.0 uninstaller
+├── install.sh / uninstall.sh         # Thin Linux installer & uninstaller (SHA256 integrity-verified)
+├── install.ps1 / uninstall.ps1       # Thin Windows installer & uninstaller (SHA256 integrity-verified + backup restore)
+├── Install-BattGuard.bat             # Double-click Windows v2.0.2 launcher
+├── Uninstall-BattGuard.bat           # Double-click Windows v2.0.2 uninstaller
 ├── SHA256SUMS                        # Release file checksums (generated by scripts/gen-checksums.sh)
 ├── linux/
 │   ├── bin/                          # battguard, battguard-run, battguard-event, battguard-watch, battguard-report.py
@@ -202,8 +202,8 @@ BattGuard is **not** a replacement for comprehensive Linux power-tuning daemons 
 
 ## Uninstall
 
-- **Linux:** `curl -fsSL https://raw.githubusercontent.com/mage-ayuxh11/Battguard/v2.0.1/uninstall.sh | sudo bash` *(preserves `/var/lib/battguard` wear history by default; add `-s -- --purge` to delete it)*
-- **Windows:** Double-click `Uninstall-BattGuard.bat` or run `irm https://raw.githubusercontent.com/mage-ayuxh11/Battguard/v2.0.1/uninstall.ps1 | iex` in Admin PowerShell (restores your original `power-backup.json` DC settings).
+- **Linux:** `curl -fsSL https://raw.githubusercontent.com/mage-ayuxh11/Battguard/v2.0.2/uninstall.sh | sudo bash` *(preserves `/etc/battguard/games.list` and `/var/lib/battguard` wear history by default; add `-s -- --purge` to delete them)*
+- **Windows:** Double-click `Uninstall-BattGuard.bat` or run `irm https://raw.githubusercontent.com/mage-ayuxh11/Battguard/v2.0.2/uninstall.ps1 | iex` in Admin PowerShell (restores your original `power-backup.json` DC settings).
 
 ---
 

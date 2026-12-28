@@ -3,10 +3,10 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>BattGuard — Zero-Overhead Laptop Battery Guard &amp; Diagnostic Ledger</title>
-<meta name="description" content="Event-driven laptop battery protector, automatic game-on-battery guard, and offline HTML battery health report for Linux and Windows. 0% CPU and RAM overhead on AC power.">
-<meta property="og:title" content="BattGuard — Zero-Overhead Laptop Battery Guard">
-<meta property="og:description" content="Automatic game-on-battery protection and offline HTML battery wear diagnostics for Linux and Windows. 0% background overhead while plugged in.">
+<title>BattGuard — Event-Driven Laptop Battery Guard &amp; Diagnostic Ledger</title>
+<meta name="description" content="Event-driven laptop battery protector, automatic game-on-battery guard, and offline HTML battery health report for Linux and Windows. 0% CPU/RAM idle on AC power.">
+<meta property="og:title" content="BattGuard — Event-Driven Laptop Battery Guard">
+<meta property="og:description" content="Automatic game-on-battery protection and offline HTML battery wear diagnostics for Linux and Windows. 0% CPU/RAM idle on AC power.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://mage-ayuxh11.github.io/Battguard/">
 <script type="application/ld+json">
@@ -16,7 +16,7 @@
   "name": "BattGuard",
   "operatingSystem": "Linux, Windows",
   "applicationCategory": "UtilitiesApplication",
-  "softwareVersion": "2.0.1",
+  "softwareVersion": "2.0.2",
   "license": "https://opensource.org/licenses/MIT",
   "url": "https://mage-ayuxh11.github.io/Battguard/",
   "downloadUrl": "https://github.com/mage-ayuxh11/Battguard/releases",
@@ -385,7 +385,7 @@
 <div class="tooltip mono" id="tip"></div>
 <main class="sheet">
   <header class="topbar">
-    <div class="brand mono">BattGuard <span>/ v2.0.1</span></div>
+    <div class="brand mono">BattGuard <span>/ v2.0.2</span></div>
     <nav class="nav mono">
       <a href="#report">Report</a>
       <a href="#architecture">Architecture</a>
@@ -399,7 +399,7 @@
     <div class="eyebrow mono">Linux &amp; Windows &middot; Event-Driven Battery Utility</div>
     <h1>Protect your laptop battery from unplugged gaming and track real wear over time.</h1>
     <p class="lead">
-      0% CPU/RAM on AC power; lightweight 3s watcher only while unplugged. The instant you switch to battery, BattGuard caps thermal load (optional via <code>--game-guard-only</code>), guards against unplugged gaming, and logs capacity history for offline HTML diagnostics.
+      0% CPU/RAM idle on AC (event-driven udev / Event 105 + daily log timer); lightweight 3s watcher only while unplugged. The instant you switch to battery, BattGuard caps thermal load (optional via <code>--game-guard-only</code>), guards against unplugged gaming, and logs capacity history for offline HTML diagnostics.
     </p>
 
     <div class="install-box">
@@ -411,11 +411,11 @@
         <button class="ctrl mono" id="copyBtn" type="button">Copy</button>
       </div>
       <div class="install-cmd-row">
-        <span class="install-cmd mono" id="cmdText">curl -fsSL https://raw.githubusercontent.com/mage-ayuxh11/Battguard/v2.0.1/install.sh | sudo bash</span>
+        <span class="install-cmd mono" id="cmdText">curl -fsSL https://raw.githubusercontent.com/mage-ayuxh11/Battguard/v2.0.2/install.sh | sudo bash</span>
       </div>
       <div class="install-note mono" id="cmdNote">
-        <span>Pinned to v2.0.1 with SHA256SUMS verification. Add <code>-s -- --game-guard-only</code> alongside TLP/tuned.</span>
-        <a href="https://github.com/mage-ayuxh11/Battguard/releases/tag/v2.0.1">v2.0.1 Release &amp; .bat installer &rarr;</a>
+        <span>Pinned to v2.0.2 with SHA256SUMS integrity verification. Add <code>-s -- --game-guard-only</code> alongside TLP/tuned.</span>
+        <a href="https://github.com/mage-ayuxh11/Battguard/releases/tag/v2.0.2">v2.0.2 Release &amp; .bat installer &rarr;</a>
       </div>
     </div>
   </section>
@@ -618,12 +618,12 @@
 
   const cmds = {
     linux: {
-      cmd: "curl -fsSL https://raw.githubusercontent.com/mage-ayuxh11/Battguard/v2.0.1/install.sh | sudo bash",
-      note: "Pinned to v2.0.1 with SHA256SUMS verification. Add -s -- --game-guard-only alongside TLP/tuned."
+      cmd: "curl -fsSL https://raw.githubusercontent.com/mage-ayuxh11/Battguard/v2.0.2/install.sh | sudo bash",
+      note: "Pinned to v2.0.2 with SHA256SUMS integrity verification. Add -s -- --game-guard-only alongside TLP/tuned."
     },
     windows: {
-      cmd: "irm https://raw.githubusercontent.com/mage-ayuxh11/Battguard/v2.0.1/install.ps1 | iex",
-      note: "Run in Admin PowerShell (SHA256-verified) — or download unsigned Install-BattGuard.bat from Releases."
+      cmd: "irm https://raw.githubusercontent.com/mage-ayuxh11/Battguard/v2.0.2/install.ps1 | iex",
+      note: "Run in Admin PowerShell (SHA256 integrity-verified) — or download unsigned Install-BattGuard.bat from Releases."
     }
   };
   const cmdText = document.getElementById("cmdText");

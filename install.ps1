@@ -4,7 +4,7 @@ $ErrorActionPreference = "Stop"
 Write-Host "Installing BattGuard for Windows..." -ForegroundColor Cyan
 
 $Repo = if ($env:BATTGUARD_REPO) { $env:BATTGUARD_REPO } else { "mage-ayuxh11/Battguard" }
-$Ref = if ($env:BATTGUARD_REF) { $env:BATTGUARD_REF } else { "v2.0.1" }
+$Ref = if ($env:BATTGUARD_REF) { $env:BATTGUARD_REF } else { "v2.0.2" }
 $RawBase = "https://raw.githubusercontent.com/$Repo/$Ref"
 
 $WindowsFiles = @(
@@ -120,8 +120,8 @@ try {
     # Harden write permissions on ProgramData\BattGuard (Admin/SYSTEM full; Users read/execute only)
     & icacls.exe "$InstallDir" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" | Out-Null
 
-    # Apply zero-overhead battery power optimizations to the active Windows power scheme
-    Write-Host "Applying zero-overhead battery power optimizations..." -ForegroundColor Cyan
+    # Apply low-overhead battery power optimizations to the active Windows power scheme
+    Write-Host "Applying battery power optimizations..." -ForegroundColor Cyan
     & powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX 80 | Out-Null
     & powercfg /setdcvalueindex SCHEME_CURRENT SUB_PROCESSOR be337238-0d82-4146-a960-4f3749d470c7 0 | Out-Null
     & powercfg /setdcvalueindex SCHEME_CURRENT SUB_BATTERY BATLEVELLOW 20 | Out-Null
