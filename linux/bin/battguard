@@ -1,21 +1,36 @@
 #!/usr/bin/env bash
 set -u
 
-get_battery_path() {
-    local bat ps
-    for bat in /sys/class/power_supply/BAT* /sys/class/power_supply/macsmc-battery; do
-        if [ -d "$bat" ]; then
-            echo "$bat"
-            return
-        fi
+is_device_scope() {
+    local ps="$1" scope
+    [ -f "$ps/scope" ] || return 1
+    scope=$(tr -d '[:space:]' < "$ps/scope" 2>/dev/null || true)
+    [ "$scope" = "Device" ]
+}
+
+get_battery_paths() {
+    local ps ptype seen="|"
+    for ps in /sys/class/power_supply/BAT* /sys/class/power_supply/macsmc-battery; do
+        [ -d "$ps" ] || continue
+        is_device_scope "$ps" && continue
+        seen="${seen}${ps}|"
+        printf '%s\n' "$ps"
     done
     for ps in /sys/class/power_supply/*; do
         [ -d "$ps" ] || continue
-        if [ "$(cat "$ps/type" 2>/dev/null || true)" = "Battery" ]; then
-            echo "$ps"
-            return
-        fi
+        case "$seen" in
+            *"|${ps}|"*) continue ;;
+        esac
+        ptype=$(cat "$ps/type" 2>/dev/null || true)
+        [ "$ptype" = "Battery" ] || continue
+        is_device_scope "$ps" && continue
+        seen="${seen}${ps}|"
+        printf '%s\n' "$ps"
     done
+}
+
+get_battery_path() {
+    get_battery_paths | head -n 1 || true
 }
 
 get_conservation_path() {
@@ -111,38 +126,50 @@ case "${1:-status}" in
             exit 1
         fi
 
-        if [ -n "$BAT_PATH" ] && [ -f "$BAT_PATH/charge_control_end_threshold" ]; then
-            if [ ! -w "$BAT_PATH/charge_control_end_threshold" ]; then
-                echo "Permission denied writing charge threshold. Run with sudo: sudo battguard apply-limit $LIMIT" >&2
-                exit 1
-            fi
-            if [ -f "$BAT_PATH/charge_control_start_threshold" ]; then
-                START=$(cat "$BAT_PATH/charge_control_start_threshold" 2>/dev/null || echo "0")
-                if [ "$START" -ge "$LIMIT" ] 2>/dev/null; then
-                    echo "$((LIMIT - 5))" > "$BAT_PATH/charge_control_start_threshold" 2>/dev/null || true
+        mapfile -t BAT_PATHS < <(get_battery_paths)
+        APPLIED=0
+        FAILED=0
+        for bat in "${BAT_PATHS[@]}"; do
+            [ -n "$bat" ] || continue
+            if [ -f "$bat/charge_control_end_threshold" ]; then
+                if [ ! -w "$bat/charge_control_end_threshold" ]; then
+                    echo "Permission denied writing charge threshold on $(basename "$bat"). Run with sudo: sudo battguard apply-limit $LIMIT" >&2
+                    exit 1
+                fi
+                if [ -f "$bat/charge_control_start_threshold" ]; then
+                    START=$(cat "$bat/charge_control_start_threshold" 2>/dev/null || echo "0")
+                    if [ "$START" -ge "$LIMIT" ] 2>/dev/null; then
+                        echo "$((LIMIT - 5))" > "$bat/charge_control_start_threshold" 2>/dev/null || true
+                    fi
+                fi
+                if echo "$LIMIT" > "$bat/charge_control_end_threshold" 2>/dev/null; then
+                    APPLIED=1
+                    echo "Charge threshold set to ${LIMIT}% on $(basename "$bat")."
+                else
+                    echo "Failed to set charge threshold to ${LIMIT}% on $(basename "$bat")." >&2
+                    FAILED=1
+                fi
+            elif [ -f "$bat/charge_stop_threshold" ]; then
+                if [ ! -w "$bat/charge_stop_threshold" ]; then
+                    echo "Permission denied writing charge threshold on $(basename "$bat"). Run with sudo: sudo battguard apply-limit $LIMIT" >&2
+                    exit 1
+                fi
+                if echo "$LIMIT" > "$bat/charge_stop_threshold" 2>/dev/null; then
+                    APPLIED=1
+                    echo "Charge threshold set to ${LIMIT}% on $(basename "$bat")."
+                else
+                    echo "Failed to set charge threshold to ${LIMIT}% on $(basename "$bat")." >&2
+                    FAILED=1
                 fi
             fi
-            if echo "$LIMIT" > "$BAT_PATH/charge_control_end_threshold" 2>/dev/null; then
-                mkdir -p /etc/battguard 2>/dev/null || true
-                echo "$LIMIT" > "$LIMIT_CONF" 2>/dev/null || true
-                echo "Charge threshold set to ${LIMIT}%."
-            else
-                echo "Failed to set charge threshold to ${LIMIT}%." >&2
-                exit 1
-            fi
-        elif [ -n "$BAT_PATH" ] && [ -f "$BAT_PATH/charge_stop_threshold" ]; then
-            if [ ! -w "$BAT_PATH/charge_stop_threshold" ]; then
-                echo "Permission denied writing charge threshold. Run with sudo: sudo battguard apply-limit $LIMIT" >&2
-                exit 1
-            fi
-            if echo "$LIMIT" > "$BAT_PATH/charge_stop_threshold" 2>/dev/null; then
-                mkdir -p /etc/battguard 2>/dev/null || true
-                echo "$LIMIT" > "$LIMIT_CONF" 2>/dev/null || true
-                echo "Charge threshold set to ${LIMIT}%."
-            else
-                echo "Failed to set charge threshold to ${LIMIT}%." >&2
-                exit 1
-            fi
+        done
+
+        if [ "$APPLIED" -eq 1 ]; then
+            mkdir -p /etc/battguard 2>/dev/null || true
+            echo "$LIMIT" > "$LIMIT_CONF" 2>/dev/null || true
+            [ "$FAILED" -eq 0 ] || exit 1
+        elif [ "$FAILED" -eq 1 ]; then
+            exit 1
         elif [ -n "$IDEAPAD_CONSERVATION" ] && [ -f "$IDEAPAD_CONSERVATION" ]; then
             if [ ! -w "$IDEAPAD_CONSERVATION" ]; then
                 echo "Permission denied writing Conservation Mode. Run with sudo: sudo battguard apply-limit $LIMIT" >&2

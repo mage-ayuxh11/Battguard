@@ -51,6 +51,13 @@ EXE_TOKEN_RE = re.compile(
 )
 
 
+def _is_device_scope(ps: Path) -> bool:
+    scope_file = ps / "scope"
+    if not scope_file.is_file():
+        return False
+    return scope_file.read_text(errors="ignore").strip() == "Device"
+
+
 def on_battery(ps_root: Path = Path("/sys/class/power_supply")) -> bool:
     """Return True when the system is running on battery power."""
     if not ps_root.is_dir():
@@ -58,6 +65,8 @@ def on_battery(ps_root: Path = Path("/sys/class/power_supply")) -> bool:
 
     found_ac = False
     for ps in sorted(ps_root.iterdir()):
+        if _is_device_scope(ps):
+            continue
         online, ptype = ps / "online", ps / "type"
         if online.is_file() and ptype.is_file():
             if ptype.read_text(errors="ignore").strip() in ("Mains", "USB", "USB_PD"):
@@ -69,6 +78,8 @@ def on_battery(ps_root: Path = Path("/sys/class/power_supply")) -> bool:
 
     bat_statuses = []
     for ps in sorted(ps_root.iterdir()):
+        if _is_device_scope(ps):
+            continue
         is_bat = (
             ps.name.startswith("BAT")
             or ps.name == "macsmc-battery"

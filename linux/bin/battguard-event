@@ -10,10 +10,18 @@ PREV_PROFILE_FILE="/run/battguard-prev-profile"
 exec 9>"$LOCK_FILE"
 flock 9
 
+is_device_scope() {
+    local ps="$1" scope
+    [ -f "$ps/scope" ] || return 1
+    scope=$(tr -d '[:space:]' < "$ps/scope" 2>/dev/null || true)
+    [ "$scope" = "Device" ]
+}
+
 read_ac_state() {
-    local ac_online="0" found_ac=0 ps type bat_path="" bat status
+    local ac_online="0" found_ac=0 found_bat=0 ps type status
     for ps in /sys/class/power_supply/*; do
         [ -f "$ps/online" ] || continue
+        is_device_scope "$ps" && continue
         type=$(cat "$ps/type" 2>/dev/null || true)
         if [ "$type" = "Mains" ] || [ "$type" = "USB" ] || [ "$type" = "USB_PD" ]; then
             found_ac=1
@@ -25,24 +33,25 @@ read_ac_state() {
     done
 
     if [ "$found_ac" -eq 0 ]; then
-        for bat in /sys/class/power_supply/BAT* /sys/class/power_supply/macsmc-battery; do
-            if [ -d "$bat" ]; then
-                bat_path="$bat"
-                break
+        for ps in /sys/class/power_supply/*; do
+            [ -d "$ps" ] || continue
+            is_device_scope "$ps" && continue
+            type=$(cat "$ps/type" 2>/dev/null || true)
+            case "${ps##*/}" in
+                BAT*|macsmc-battery) ;;
+                *) [ "$type" = "Battery" ] || continue ;;
+            esac
+            [ -f "$ps/status" ] || continue
+            found_bat=1
+            status=$(cat "$ps/status" 2>/dev/null || echo "")
+            if [ "$status" = "Discharging" ]; then
+                ac_online="0"
+                echo "battery"
+                return 0
             fi
         done
-        if [ -z "$bat_path" ]; then
-            for ps in /sys/class/power_supply/*; do
-                [ -d "$ps" ] || continue
-                if [ "$(cat "$ps/type" 2>/dev/null || true)" = "Battery" ]; then
-                    bat_path="$ps"
-                    break
-                fi
-            done
-        fi
-        [ -z "$bat_path" ] && return 1
-        status=$(cat "$bat_path/status" 2>/dev/null || echo "")
-        [ "$status" = "Discharging" ] && ac_online="0" || ac_online="1"
+        [ "$found_bat" -eq 0 ] && return 1
+        ac_online="1"
     fi
 
     [ "$ac_online" = "1" ] && echo "ac" || echo "battery"

@@ -61,13 +61,21 @@ def short_home_path(path: Path) -> str:
         return str(path)
 
 
+def is_device_scope(ps: Path) -> bool:
+    return read_text(ps / "scope") == "Device"
+
+
 def find_battery(ps_root: Path = Path("/sys/class/power_supply")):
     if not ps_root.is_dir():
         return None
     for candidate in sorted(ps_root.iterdir()):
+        if is_device_scope(candidate):
+            continue
         if candidate.name.startswith("BAT") or candidate.name == "macsmc-battery":
             return candidate
     for candidate in sorted(ps_root.iterdir()):
+        if is_device_scope(candidate):
+            continue
         if read_text(candidate / "type") == "Battery":
             return candidate
     return None
@@ -77,6 +85,8 @@ def is_ac_online(bat_path, ps_root: Path = Path("/sys/class/power_supply")):
     if ps_root.is_dir():
         found_ac = False
         for ps in sorted(ps_root.iterdir()):
+            if is_device_scope(ps):
+                continue
             ptype = read_text(ps / "type")
             if ptype in ("Mains", "USB", "USB_PD"):
                 online = read_text(ps / "online")
