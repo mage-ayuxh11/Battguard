@@ -46,7 +46,7 @@ function Show-CenteredTopmostPrompt {
 }
 
 if (-not (Test-OnBattery)) {
-    try { $mutex.ReleaseMutex() } catch {}
+    try { $mutex.ReleaseMutex() } catch { Write-Debug "Mutex already released" }
     $mutex.Dispose()
     exit 0
 }
@@ -64,7 +64,7 @@ $Ignore = @(
 )
 $Allowed = New-Object System.Collections.Generic.HashSet[string]
 
-function Get-CustomGames {
+function Get-CustomGameList {
     $set = New-Object System.Collections.Generic.HashSet[string]
     if (Test-Path $GamesFile) {
         foreach ($line in Get-Content $GamesFile -ErrorAction SilentlyContinue) {
@@ -77,7 +77,7 @@ function Get-CustomGames {
 
 try {
     while (Test-OnBattery) {
-        $custom = Get-CustomGames
+        $custom = Get-CustomGameList
         $gameMatches = @()
         foreach ($proc in Get-Process -ErrorAction SilentlyContinue) {
             $pname = $proc.ProcessName.ToLower()
@@ -91,7 +91,9 @@ try {
                             if ($ppath.IndexOf($d, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { $isGame = $true; break }
                         }
                     }
-                } catch {}
+                } catch {
+                    Write-Debug "Process path inaccessible"
+                }
             }
             if ($isGame) { $gameMatches += $proc }
         }
@@ -111,6 +113,6 @@ try {
         Start-Sleep -Seconds 3
     }
 } finally {
-    try { $mutex.ReleaseMutex() } catch {}
+    try { $mutex.ReleaseMutex() } catch { Write-Debug "Mutex already released" }
     $mutex.Dispose()
 }

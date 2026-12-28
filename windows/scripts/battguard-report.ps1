@@ -52,7 +52,7 @@ function Format-SvgCoord([double]$val) {
     return $val.ToString("F1", $Inv)
 }
 
-function ConvertFrom-IsoHours([string]$iso) {
+function ConvertFrom-IsoDuration([string]$iso) {
     if ([string]::IsNullOrWhiteSpace($iso)) { return 0.0 }
     try {
         $ts = [System.Xml.XmlConvert]::ToTimeSpan($iso)
@@ -75,7 +75,9 @@ try {
     if (Test-Path $TempXml) {
         [xml]$XmlDoc = Get-Content -Path $TempXml -Raw -Encoding UTF8
     }
-} catch {} finally {
+} catch {
+    Write-Debug "powercfg batteryreport XML unavailable"
+} finally {
     if (Test-Path $TempXml) { Remove-Item -Path $TempXml -Force -ErrorAction SilentlyContinue }
 }
 
@@ -156,8 +158,8 @@ if ($XmlDoc -and $XmlDoc.BatteryReport) {
                 Day = $day
                 Health = $hp
                 Wh = $fc / 1000.0
-                AcHrs = ConvertFrom-IsoHours "$($h.ActiveAcTime)"
-                DcHrs = ConvertFrom-IsoHours "$($h.ActiveDcTime)"
+                AcHrs = ConvertFrom-IsoDuration "$($h.ActiveAcTime)"
+                DcHrs = ConvertFrom-IsoDuration "$($h.ActiveDcTime)"
             }
         }
     }
@@ -192,13 +194,17 @@ if (-not $DesignMwh -or -not $FullMwh) {
         $FullData = Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity -ErrorAction Stop | Select-Object -First 1
         if ($Static.DesignedCapacity -gt 0) { $DesignMwh = [double]$Static.DesignedCapacity }
         if ($FullData.FullChargedCapacity -gt 0) { $FullMwh = [double]$FullData.FullChargedCapacity }
-    } catch {}
+    } catch {
+        Write-Debug "WMI battery capacity unavailable"
+    }
 }
 if ($null -eq $Cycles) {
     try {
         $CycWmi = Get-CimInstance -Namespace root\wmi -ClassName BatteryCycleCount -ErrorAction Stop | Select-Object -First 1
         if ($CycWmi -and $CycWmi.CycleCount -gt 0) { $Cycles = [int]$CycWmi.CycleCount }
-    } catch {}
+    } catch {
+        Write-Debug "WMI cycle count unavailable"
+    }
 }
 if (-not $WinBat -and -not $DesignMwh -and -not $FullMwh) {
     $StatusText = "No Battery"
@@ -217,7 +223,9 @@ try {
         if ($LiveWmi.DischargeRate -gt 0) { $DrawW = [double]$LiveWmi.DischargeRate / 1000.0 }
         elseif ($LiveWmi.ChargeRate -gt 0) { $DrawW = [double]$LiveWmi.ChargeRate / 1000.0 }
     }
-} catch {}
+} catch {
+    Write-Debug "WMI live battery status unavailable"
+}
 
 $DesignWh = if ($DesignMwh) { $DesignMwh / 1000.0 } else { $null }
 $FullWh = if ($FullMwh) { $FullMwh / 1000.0 } else { $null }
@@ -251,7 +259,9 @@ function Get-PowerCfgDcSetting([string]$SubGroup, [string]$Setting) {
                 return [Convert]::ToInt32($Matches[1], 16)
             }
         }
-    } catch {}
+    } catch {
+        Write-Debug "powercfg DC setting unavailable"
+    }
     return $null
 }
 
@@ -274,7 +284,9 @@ try {
         if ($AcOnline) { $WatcherText = "Idle on AC · 0% CPU / RAM overhead"; $WatcherTone = "good" }
         else { $WatcherText = "Standby on battery"; $WatcherTone = "warn" }
     }
-} catch {}
+} catch {
+    Write-Debug "BattGuard-Watch task not registered"
+}
 
 if ($JsonMode) {
     $JsonSnap = [ordered]@{

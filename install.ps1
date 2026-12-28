@@ -36,7 +36,9 @@ function Get-PowerCfgDcValue([string]$SubGroup, [string]$Setting) {
                 return [Convert]::ToInt32($Matches[1], 16)
             }
         }
-    } catch {}
+    } catch {
+        Write-Debug "powercfg DC query unavailable"
+    }
     return $null
 }
 
@@ -46,7 +48,9 @@ function Get-ActivePowerSchemeGuid {
         if ($out -match "([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})") {
             return $Matches[1]
         }
-    } catch {}
+    } catch {
+        Write-Debug "powercfg DC query unavailable"
+    }
     return $null
 }
 
