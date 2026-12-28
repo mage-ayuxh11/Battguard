@@ -2,7 +2,10 @@
 import argparse
 import csv
 import datetime as dt
-import fcntl
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 import glob
 import html
 import json
@@ -264,7 +267,8 @@ def append_csv(path: Path, snap: dict):
     path.parent.mkdir(parents=True, exist_ok=True)
     row = {k: ("" if snap.get(k) is None else snap.get(k)) for k in CSV_FIELDS}
     with path.open("a+", newline="", encoding="utf-8") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
+        if fcntl is not None:
+            fcntl.flock(fh, fcntl.LOCK_EX)
         try:
             fh.seek(0, os.SEEK_END)
             new_file = fh.tell() == 0
@@ -274,7 +278,8 @@ def append_csv(path: Path, snap: dict):
             writer.writerow(row)
             fh.flush()
         finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+            if fcntl is not None:
+                fcntl.flock(fh, fcntl.LOCK_UN)
     try:
         os.chmod(path, 0o644)
     except OSError:
