@@ -150,7 +150,7 @@ jobs:
           $outHtml = Join-Path $env:TEMP "ci-win-ledger.html"
           & pwsh -NoProfile -File windows/scripts/battguard-report.ps1 --out $outHtml | Out-Null
           $htmlText = Get-Content -Path $outHtml -Raw -Encoding UTF8
-          if ($htmlText -notmatch "30\+ days") {
+          if ($htmlText -notmatch "30\+ days of data" -and $htmlText -notmatch "30\+ days") {
               throw "Expected 30+ days forecast gate message in Windows HTML report."
           }
           Write-Host "Windows --json schema parity and 30-day forecast gate verified."
