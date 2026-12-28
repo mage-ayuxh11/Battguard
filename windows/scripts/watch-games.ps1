@@ -75,6 +75,18 @@ function Get-CustomGameList {
     return $set
 }
 
+function Test-MinecraftJavaProcess([int]$ProcessId) {
+    try {
+        $cimProc = Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction SilentlyContinue
+        if ($cimProc -and $cimProc.CommandLine -and ($cimProc.CommandLine -match "(?i)minecraft|lwjgl|mojang")) {
+            return $true
+        }
+    } catch {
+        Write-Debug "CIM CommandLine query unavailable"
+    }
+    return $false
+}
+
 try {
     while (Test-OnBattery) {
         $custom = Get-CustomGameList
@@ -82,8 +94,13 @@ try {
         foreach ($proc in Get-Process -ErrorAction SilentlyContinue) {
             $pname = $proc.ProcessName.ToLower()
             if ($Ignore -contains $pname -or $Allowed.Contains($pname)) { continue }
-            $isGame = $custom.Contains($pname)
-            if (-not $isGame) {
+            $isGame = $false
+            if ($pname -eq "javaw") {
+                $isGame = Test-MinecraftJavaProcess -ProcessId $proc.Id
+            } elseif ($custom.Contains($pname)) {
+                $isGame = $true
+            }
+            if (-not $isGame -and $pname -ne "javaw") {
                 try {
                     $ppath = $proc.Path
                     if ($ppath) {
@@ -104,9 +121,16 @@ try {
             $choice = Show-CenteredTopmostPrompt -Message $msg -Title "BattGuard: Gaming on Battery"
             if ($choice -eq [System.Windows.Forms.DialogResult]::Yes) {
                 [void]$Allowed.Add($targetKey)
-            } else {
+            } elseif (Test-OnBattery) {
                 foreach ($m in @($gameMatches | Where-Object { $_.ProcessName.ToLower() -eq $targetKey })) {
-                    Stop-Process -Id $m.Id -Force -ErrorAction SilentlyContinue
+                    try {
+                        $null = $m.CloseMainWindow()
+                        if (-not $m.WaitForExit(2000)) {
+                            Stop-Process -Id $m.Id -Force -ErrorAction SilentlyContinue
+                        }
+                    } catch {
+                        Write-Debug "Target process already exited"
+                    }
                 }
             }
         }

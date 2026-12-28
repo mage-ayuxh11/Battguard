@@ -10,7 +10,6 @@ eldenring
 r5apex
 FortniteClient-Win64-Shipping
 Minecraft.Windows
-javaw
 mGBA
 retroarch
 pcsx2

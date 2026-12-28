@@ -4,7 +4,7 @@ $ErrorActionPreference = "Stop"
 Write-Host "Installing BattGuard for Windows..." -ForegroundColor Cyan
 
 $Repo = if ($env:BATTGUARD_REPO) { $env:BATTGUARD_REPO } else { "mage-ayuxh11/Battguard" }
-$Ref = if ($env:BATTGUARD_REF) { $env:BATTGUARD_REF } else { "v2.0.0" }
+$Ref = if ($env:BATTGUARD_REF) { $env:BATTGUARD_REF } else { "v2.0.1" }
 $RawBase = "https://raw.githubusercontent.com/$Repo/$Ref"
 
 $WindowsFiles = @(
@@ -31,10 +31,14 @@ if ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot "windows\scripts\watc
 function Get-PowerCfgDcValue([string]$SubGroup, [string]$Setting) {
     try {
         $out = & "$env:SystemRoot\System32\powercfg.exe" /query SCHEME_CURRENT $SubGroup $Setting 2>$null
+        $hexValues = @()
         foreach ($ln in $out) {
-            if ($ln -match "Current DC Power Setting Index:\s*0x([0-9a-fA-F]+)") {
-                return [Convert]::ToInt32($Matches[1], 16)
+            if ($ln -match "0x([0-9a-fA-F]+)\s*$") {
+                $hexValues += [Convert]::ToInt32($Matches[1], 16)
             }
+        }
+        if ($hexValues.Count -ge 2) {
+            return $hexValues[$hexValues.Count - 1]
         }
     } catch {
         Write-Debug "powercfg DC query unavailable"
@@ -153,14 +157,13 @@ try {
     $EventTrigger.Enabled = $true
     Register-ScheduledTask -TaskName "BattGuardPowerWatcher" -Action $Action -Principal $Principal -Trigger $EventTrigger -Settings $Settings -Force | Out-Null
 
-    # Battery-only game watcher task (RunLevel Limited — only manages user-owned games)
-    $CurrentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+    # Battery-only game watcher task (RunLevel Limited under interactive desktop user)
     $WatchAction = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$InstallDir\watch-games.ps1`""
     $PowerTrigger = New-CimInstance -CimClass $CIMTriggerClass -ClientOnly
     $PowerTrigger.Enabled = $true
     $PowerTrigger.Subscription = "<QueryList><Query Id='0' Path='System'><Select Path='System'>*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=105]]</Select></Query></QueryList>"
-    $LogonTrigger = New-ScheduledTaskTrigger -AtLogOn -User $CurrentUser
-    $WatchPrincipal = New-ScheduledTaskPrincipal -UserId $CurrentUser -LogonType Interactive -RunLevel Limited
+    $LogonTrigger = New-ScheduledTaskTrigger -AtLogOn -User $InteractiveUser
+    $WatchPrincipal = New-ScheduledTaskPrincipal -UserId $InteractiveUser -LogonType Interactive -RunLevel Limited
     $WatchSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Days 365) -MultipleInstances IgnoreNew
     Register-ScheduledTask -TaskName "BattGuard-Watch" -Action $WatchAction -Trigger @($PowerTrigger, $LogonTrigger) -Principal $WatchPrincipal -Settings $WatchSettings -Force | Out-Null
     Start-ScheduledTask -TaskName "BattGuard-Watch" -ErrorAction SilentlyContinue

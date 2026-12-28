@@ -1,6 +1,28 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+PURGE=0
+for arg in "$@"; do
+    case "$arg" in
+        --purge)
+            PURGE=1
+            ;;
+        --help|-h)
+            echo "Usage: sudo bash uninstall.sh [--purge]"
+            echo ""
+            echo "Options:"
+            echo "  --purge   Also delete logged battery wear history (/var/lib/battguard)."
+            echo "            By default, wear history is preserved across uninstalls."
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $arg" >&2
+            echo "Run with --help for usage." >&2
+            exit 1
+            ;;
+    esac
+done
+
 if [ "${EUID}" -ne 0 ]; then
     echo "Please run as root: sudo bash uninstall.sh" >&2
     exit 1
@@ -9,11 +31,28 @@ fi
 echo "Uninstalling BattGuard..."
 
 BG_MODE=$(cat /etc/battguard/mode 2>/dev/null || echo "full")
+PREINSTALL_ENV="/etc/battguard/preinstall.env"
 
-# Restore stock 100% charge threshold and CPU boost only if BattGuard managed them
-if [ "$BG_MODE" != "game-guard-only" ] && [ -x /usr/local/bin/battguard ]; then
-    /usr/local/bin/battguard apply-limit 100 >/dev/null 2>&1 || true
-    /usr/local/bin/battguard set-boost on >/dev/null 2>&1 || true
+read_env_key() {
+    local key="$1" file="$2"
+    grep -E "^${key}=" "$file" 2>/dev/null | head -n 1 | cut -d'=' -f2- || true
+}
+
+# Restore recorded pre-install threshold and CPU boost values if BattGuard managed them
+if [ "$BG_MODE" != "game-guard-only" ] && [ -f "$PREINSTALL_ENV" ]; then
+    PRE_LIMIT=$(read_env_key "PRE_LIMIT" "$PREINSTALL_ENV")
+    PRE_INTEL=$(read_env_key "PRE_INTEL_NO_TURBO" "$PREINSTALL_ENV")
+    PRE_BOOST=$(read_env_key "PRE_CPUFREQ_BOOST" "$PREINSTALL_ENV")
+
+    if [[ "$PRE_LIMIT" =~ ^[0-9]+$ ]] && [ "$PRE_LIMIT" -ge 50 ] && [ "$PRE_LIMIT" -le 100 ] && [ -x /usr/local/bin/battguard ]; then
+        /usr/local/bin/battguard apply-limit "$PRE_LIMIT" >/dev/null 2>&1 || true
+    fi
+    if [ "$PRE_INTEL" = "0" ] || [ "$PRE_INTEL" = "1" ]; then
+        [ -w /sys/devices/system/cpu/intel_pstate/no_turbo ] && printf '%s\n' "$PRE_INTEL" > /sys/devices/system/cpu/intel_pstate/no_turbo 2>/dev/null || true
+    fi
+    if [ "$PRE_BOOST" = "0" ] || [ "$PRE_BOOST" = "1" ]; then
+        [ -w /sys/devices/system/cpu/cpufreq/boost ] && printf '%s\n' "$PRE_BOOST" > /sys/devices/system/cpu/cpufreq/boost 2>/dev/null || true
+    fi
 fi
 
 systemctl disable --now battguard-limit.service >/dev/null 2>&1 || true
@@ -26,10 +65,16 @@ rm -f /etc/systemd/system/battguard-log.service
 rm -f /etc/systemd/system/battguard-log.timer
 rm -f /etc/udev/rules.d/99-battguard.rules
 rm -f /usr/local/bin/battguard /usr/local/bin/battguard-run /usr/local/bin/battguard-event /usr/local/bin/battguard-watch
-rm -f /run/battguard.state /run/battguard.lock /run/battguard-allowed.list
-rm -f /etc/battguard/limit /etc/battguard/mode /etc/battguard/games.list
+rm -f /run/battguard.state /run/battguard.lock /run/battguard-allowed.list /run/battguard-prev-profile
+rm -f /etc/battguard/limit /etc/battguard/mode /etc/battguard/preinstall.env /etc/battguard/games.list
 rmdir /etc/battguard 2>/dev/null || true
-rm -rf /usr/local/lib/battguard /var/lib/battguard
+rm -rf /usr/local/lib/battguard
+
+if [ "$PURGE" -eq 1 ]; then
+    rm -rf /var/lib/battguard
+else
+    echo "Preserved battery wear history at /var/lib/battguard (pass --purge to delete)."
+fi
 
 udevadm control --reload-rules 2>/dev/null || true
 systemctl daemon-reload 2>/dev/null || true

@@ -15,7 +15,7 @@ for arg in "$@"; do
             echo "                      modifying charge thresholds, CPU boost, or power profiles."
             echo ""
             echo "Environment:"
-            echo "  BATTGUARD_REF       Git ref/tag to fetch when run standalone (default: v2.0.0)"
+            echo "  BATTGUARD_REF       Git ref/tag to fetch when run standalone (default: v2.0.1)"
             echo "  BATTGUARD_REPO      GitHub owner/repo (default: mage-ayuxh11/Battguard)"
             exit 0
             ;;
@@ -33,7 +33,7 @@ if [ "${EUID}" -ne 0 ]; then
 fi
 
 BATTGUARD_REPO="${BATTGUARD_REPO:-mage-ayuxh11/Battguard}"
-BATTGUARD_REF="${BATTGUARD_REF:-v2.0.0}"
+BATTGUARD_REF="${BATTGUARD_REF:-v2.0.1}"
 RAW_BASE="https://raw.githubusercontent.com/${BATTGUARD_REPO}/${BATTGUARD_REF}"
 
 LINUX_FILES=(
@@ -82,6 +82,61 @@ verify_sha256_list() {
     )
 }
 
+snapshot_preinstall_state() {
+    local env_file="/etc/battguard/preinstall.env"
+    [ -f "$env_file" ] && return 0
+
+    local pre_limit="" pre_intel="" pre_boost="" bat ps cons_path cons_val
+    bat=""
+    for candidate in /sys/class/power_supply/BAT* /sys/class/power_supply/macsmc-battery; do
+        if [ -d "$candidate" ]; then
+            bat="$candidate"
+            break
+        fi
+    done
+    if [ -z "$bat" ]; then
+        for ps in /sys/class/power_supply/*; do
+            [ -d "$ps" ] || continue
+            if [ "$(cat "$ps/type" 2>/dev/null || true)" = "Battery" ]; then
+                bat="$ps"
+                break
+            fi
+        done
+    fi
+
+    if [ -n "$bat" ]; then
+        if [ -r "$bat/charge_control_end_threshold" ]; then
+            pre_limit=$(cat "$bat/charge_control_end_threshold" 2>/dev/null || true)
+        elif [ -r "$bat/charge_stop_threshold" ]; then
+            pre_limit=$(cat "$bat/charge_stop_threshold" 2>/dev/null || true)
+        fi
+    fi
+    if [ -z "$pre_limit" ]; then
+        for cons_path in /sys/bus/platform/drivers/ideapad_acpi/*/conservation_mode; do
+            if [ -r "$cons_path" ]; then
+                cons_val=$(cat "$cons_path" 2>/dev/null || true)
+                [ "$cons_val" = "1" ] && pre_limit="60"
+                [ "$cons_val" = "0" ] && pre_limit="100"
+                break
+            fi
+        done
+    fi
+
+    if [ -r /sys/devices/system/cpu/intel_pstate/no_turbo ]; then
+        pre_intel=$(cat /sys/devices/system/cpu/intel_pstate/no_turbo 2>/dev/null || true)
+    fi
+    if [ -r /sys/devices/system/cpu/cpufreq/boost ]; then
+        pre_boost=$(cat /sys/devices/system/cpu/cpufreq/boost 2>/dev/null || true)
+    fi
+
+    {
+        printf 'PRE_LIMIT=%s\n' "$pre_limit"
+        printf 'PRE_INTEL_NO_TURBO=%s\n' "$pre_intel"
+        printf 'PRE_CPUFREQ_BOOST=%s\n' "$pre_boost"
+    } > "$env_file"
+    chmod 0644 "$env_file"
+}
+
 if [ -z "$SRC_DIR" ]; then
     echo "Fetching BattGuard (${BATTGUARD_REF}) with SHA256 verification..."
     STAGE_DIR="$(mktemp -d)"
@@ -126,6 +181,10 @@ fi
 echo "Installing BattGuard (Zero-Overhead Battery Guard)..."
 
 install -d /etc/battguard /usr/local/bin /usr/local/lib/battguard /var/lib/battguard
+if [ "$GAME_GUARD_ONLY" -eq 0 ]; then
+    snapshot_preinstall_state
+fi
+
 install -m 0755 "$SRC_DIR/linux/bin/battguard" /usr/local/bin/battguard
 install -m 0755 "$SRC_DIR/linux/bin/battguard-run" /usr/local/bin/battguard-run
 install -m 0755 "$SRC_DIR/linux/bin/battguard-event" /usr/local/bin/battguard-event

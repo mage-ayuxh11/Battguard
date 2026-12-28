@@ -5,6 +5,7 @@ STATE_FILE="/run/battguard.state"
 LOCK_FILE="/run/battguard.lock"
 LIMIT_CONF="/etc/battguard/limit"
 MODE_CONF="/etc/battguard/mode"
+PREV_PROFILE_FILE="/run/battguard-prev-profile"
 
 exec 9>"$LOCK_FILE"
 flock 9
@@ -84,7 +85,15 @@ if [ "$NEW_STATE" = "battery" ]; then
     systemctl start --no-block battguard-watch.service 2>/dev/null || true
     python3 /usr/local/lib/battguard/report.py --log ac-unplug >/dev/null 2>&1 || true
     if [ "$BG_MODE" != "game-guard-only" ]; then
-        command -v powerprofilesctl >/dev/null 2>&1 && powerprofilesctl set power-saver >/dev/null 2>&1 || true
+        if command -v powerprofilesctl >/dev/null 2>&1; then
+            CUR_PROFILE=$(powerprofilesctl get 2>/dev/null || true)
+            case "$CUR_PROFILE" in
+                performance|balanced|power-saver)
+                    printf '%s\n' "$CUR_PROFILE" > "${PREV_PROFILE_FILE}.tmp" && mv -f "${PREV_PROFILE_FILE}.tmp" "$PREV_PROFILE_FILE"
+                    ;;
+            esac
+            powerprofilesctl set power-saver >/dev/null 2>&1 || true
+        fi
         /usr/local/bin/battguard set-boost off >/dev/null 2>&1 || true
         send_alert "critical" "battery-caution" "Charger Disconnected" "Power Saver enabled and CPU boost paused. Plug in before gaming."
     else
@@ -94,12 +103,20 @@ else
     systemctl stop --no-block battguard-watch.service 2>/dev/null || true
     python3 /usr/local/lib/battguard/report.py --log ac-plug >/dev/null 2>&1 || true
     if [ "$BG_MODE" != "game-guard-only" ]; then
-        command -v powerprofilesctl >/dev/null 2>&1 && { powerprofilesctl set performance || powerprofilesctl set balanced; } >/dev/null 2>&1 || true
+        if command -v powerprofilesctl >/dev/null 2>&1; then
+            TARGET_PROFILE=$(cat "$PREV_PROFILE_FILE" 2>/dev/null || echo "")
+            case "$TARGET_PROFILE" in
+                performance|balanced|power-saver) ;;
+                *) TARGET_PROFILE="balanced" ;;
+            esac
+            powerprofilesctl set "$TARGET_PROFILE" >/dev/null 2>&1 || powerprofilesctl set balanced >/dev/null 2>&1 || true
+            rm -f "$PREV_PROFILE_FILE"
+        fi
         /usr/local/bin/battguard set-boost on >/dev/null 2>&1 || true
         LIMIT=$(cat "$LIMIT_CONF" 2>/dev/null || echo "85")
         [[ "$LIMIT" =~ ^[0-9]+$ ]] && [ "$LIMIT" -ge 50 ] && [ "$LIMIT" -le 100 ] || LIMIT="85"
         /usr/local/bin/battguard apply-limit "$LIMIT" >/dev/null 2>&1 || true
-        send_alert "normal" "battery-good-charging" "Charger Connected" "Performance profile and CPU boost restored."
+        send_alert "normal" "battery-good-charging" "Charger Connected" "Saved power profile and CPU boost restored."
     else
         send_alert "normal" "battery-good-charging" "Charger Connected" "AC power restored. Game-on-battery watcher stopped."
     fi

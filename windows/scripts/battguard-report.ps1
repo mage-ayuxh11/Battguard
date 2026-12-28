@@ -254,10 +254,14 @@ if ($null -ne $HealthPct) {
 function Get-PowerCfgDcSetting([string]$SubGroup, [string]$Setting) {
     try {
         $lines = & "$env:SystemRoot\System32\powercfg.exe" /query SCHEME_CURRENT $SubGroup $Setting 2>$null
+        $hexValues = @()
         foreach ($ln in $lines) {
-            if ($ln -match "Current DC Power Setting Index:\s*0x([0-9a-fA-F]+)") {
-                return [Convert]::ToInt32($Matches[1], 16)
+            if ($ln -match "0x([0-9a-fA-F]+)\s*$") {
+                $hexValues += [Convert]::ToInt32($Matches[1], 16)
             }
+        }
+        if ($hexValues.Count -ge 2) {
+            return $hexValues[$hexValues.Count - 1]
         }
     } catch {
         Write-Debug "powercfg DC setting unavailable"

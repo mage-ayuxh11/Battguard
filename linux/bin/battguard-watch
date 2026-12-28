@@ -8,7 +8,6 @@ import time
 from pathlib import Path
 
 GAMES_LIST = Path("/etc/battguard/games.list")
-ALLOW_FILE = Path("/run/battguard-allowed.list")
 POLL_INTERVAL_SECONDS = 3
 
 IGNORE_EXE = {
@@ -30,6 +29,21 @@ IGNORE_EXE = {
     "cmd.exe", "powershell.exe", "wscript.exe", "cscript.exe",
     "regsvr32.exe", "taskhostw.exe", "wudfhost.exe", "wevtutil.exe", "wmic.exe",
 }
+
+RUNTIME_NAMES = (
+    "wine",
+    "wineserver",
+    "proton",
+    "pressure-vessel",
+    "reaper",
+    "umu-run",
+    "umu_run",
+    "steam",
+    "nadare",
+    "lutris",
+    "heroic",
+    "bottles",
+)
 
 EXE_TOKEN_RE = re.compile(
     r'"([^"\n]*?\.exe)"|\'([^\'\n]*?\.exe)\'|(?:^|[\s=])((?:[A-Za-z]:)?(?:[^"\'\s]*/)*[^/\\"\'\s=]+\.exe)(?=$|[\s"\'])',
@@ -91,8 +105,50 @@ def _is_ignored_exe(base_name: str, ignore_exe: set) -> bool:
     return False
 
 
-def extract_game_exe(parts, ignore_exe=IGNORE_EXE):
-    """Extract the first non-ignored Windows .exe binary name from cmdline parts."""
+def _matches_runtime_name(name: str) -> bool:
+    low = os.path.basename(name.replace("\\", "/").strip().strip("\"'")).lower()
+    if not low:
+        return False
+    return any(low == rt or low.startswith(f"{rt}-") or low.startswith(f"{rt}.") or low.startswith("wine64") for rt in RUNTIME_NAMES)
+
+
+def _command_token(parts) -> str:
+    if isinstance(parts, str):
+        tokens = parts.split()
+    else:
+        tokens = list(parts)
+    if not tokens:
+        return ""
+    idx = 0
+    first_base = os.path.basename(tokens[0].replace("\\", "/").strip("\"'")).lower()
+    if first_base == "env":
+        idx = 1
+        while idx < len(tokens) and ("=" in tokens[idx] or tokens[idx].startswith("-")):
+            idx += 1
+    return tokens[idx] if idx < len(tokens) else tokens[0]
+
+
+def _has_runtime_signature(parts, comm: str = "", exe_path: str = "") -> bool:
+    cmd_tok = _command_token(parts)
+    clean_exe = exe_path.removesuffix(" (deleted)").strip() if exe_path else ""
+    for candidate in (cmd_tok, comm, clean_exe):
+        if _matches_runtime_name(candidate):
+            return True
+    # Also recognize Wine/Proton/Nadare/umu runner directories in the executable path itself
+    for path_cand in (cmd_tok, clean_exe):
+        norm = path_cand.replace("\\", "/").lower()
+        if any(f"/{rt}/" in norm for rt in ("wine", "proton", "pressure-vessel", "umu", "nadare", "lutris", "heroic", "bottles")):
+            return True
+    return False
+
+
+def extract_game_exe(parts, ignore_exe=IGNORE_EXE, is_wine_runtime=None, comm: str = "", exe_path: str = ""):
+    """Extract the first non-ignored Windows .exe binary name from a Wine/Proton/launcher process."""
+    if is_wine_runtime is False:
+        return None
+    if is_wine_runtime is None and not _has_runtime_signature(parts, comm=comm, exe_path=exe_path):
+        return None
+
     if isinstance(parts, str):
         tokens = [parts]
     else:
@@ -112,7 +168,14 @@ def extract_game_exe(parts, ignore_exe=IGNORE_EXE):
     return None
 
 
-def detect_game_from_process(pid: int, parts, comm: str = "", exe_path: str = "", custom_games=None):
+def detect_game_from_process(
+    pid: int,
+    parts,
+    comm: str = "",
+    exe_path: str = "",
+    custom_games=None,
+    is_wine_runtime=None,
+):
     """Classify a process as a game from cmdline parts, comm, and /proc/<pid>/exe."""
     custom = custom_games if custom_games is not None else set()
     parts_list = list(parts) if not isinstance(parts, str) else parts.split()
@@ -122,7 +185,12 @@ def detect_game_from_process(pid: int, parts, comm: str = "", exe_path: str = ""
         appid = next((t for t in parts_list if t.startswith("AppId=")), "Steam")
         return (pid, f"steam:{appid}", f"Steam Game ({appid})")
 
-    exe_name = extract_game_exe(parts_list)
+    exe_name = extract_game_exe(
+        parts_list,
+        is_wine_runtime=is_wine_runtime,
+        comm=comm,
+        exe_path=exe_path,
+    )
     if exe_name:
         return (pid, f"exe:{exe_name.lower()}", exe_name)
 
@@ -137,13 +205,61 @@ def detect_game_from_process(pid: int, parts, comm: str = "", exe_path: str = ""
     return None
 
 
-def scan_games(proc_root: Path = Path("/proc"), games_list: Path = GAMES_LIST):
-    """Scan /proc for active Steam, Wine/Proton .exe, or custom games."""
+def _parse_proc_stat(stat_text: str):
+    rparen = stat_text.rfind(")")
+    if rparen == -1:
+        return None, ""
+    fields = stat_text[rparen + 2 :].split()
+    if len(fields) < 2:
+        return None, ""
+    try:
+        ppid = int(fields[1])
+    except ValueError:
+        return None, ""
+    starttime = fields[19] if len(fields) > 19 else ""
+    return ppid, starttime
+
+
+def _get_proc_starttime(pid: int, proc_root: Path = Path("/proc")) -> str:
+    try:
+        stat_text = (proc_root / str(pid) / "stat").read_text(errors="ignore")
+    except OSError:
+        return ""
+    _, starttime = _parse_proc_stat(stat_text)
+    return starttime
+
+
+def _has_runtime_ancestor(pid: int, proc_table: dict, memo: dict) -> bool:
+    if pid in memo:
+        return memo[pid]
+    visited = set()
+    cur = pid
+    while cur in proc_table and cur not in visited:
+        visited.add(cur)
+        info = proc_table[cur]
+        if _has_runtime_signature(info["parts"], comm=info["comm"], exe_path=info["exe_path"]):
+            for v in visited:
+                memo[v] = True
+            return True
+        ppid = info["ppid"]
+        if ppid is None or ppid <= 1 or ppid == cur:
+            break
+        cur = ppid
+    for v in visited:
+        memo[v] = False
+    return False
+
+
+def scan_games_detailed(proc_root: Path = Path("/proc"), games_list: Path = GAMES_LIST):
+    """Scan /proc and return (detected_games, ppid_map, starttimes)."""
     custom = load_custom(games_list)
     found = []
+    ppid_map = {}
+    starttimes = {}
     if not proc_root.is_dir():
-        return found
+        return found, ppid_map, starttimes
 
+    proc_table = {}
     for entry in os.listdir(proc_root):
         if not entry.isdigit():
             continue
@@ -151,11 +267,11 @@ def scan_games(proc_root: Path = Path("/proc"), games_list: Path = GAMES_LIST):
         pdir = proc_root / entry
         try:
             raw = (pdir / "cmdline").read_bytes()
-            if not raw:
-                continue
-            parts = [p.decode("utf-8", "ignore") for p in raw.split(b"\x00") if p]
+            parts = [p.decode("utf-8", "ignore") for p in raw.split(b"\x00") if p] if raw else []
             comm_path = pdir / "comm"
             comm = comm_path.read_text(errors="ignore").strip() if comm_path.is_file() else ""
+            stat_path = pdir / "stat"
+            ppid, starttime = _parse_proc_stat(stat_path.read_text(errors="ignore")) if stat_path.is_file() else (None, "")
         except OSError:
             continue
 
@@ -164,21 +280,108 @@ def scan_games(proc_root: Path = Path("/proc"), games_list: Path = GAMES_LIST):
         except OSError:
             exe_path = ""
 
-        hit = detect_game_from_process(pid, parts, comm=comm, exe_path=exe_path, custom_games=custom)
+        if ppid is not None:
+            ppid_map[pid] = ppid
+        if starttime:
+            starttimes[pid] = starttime
+        proc_table[pid] = {
+            "parts": parts,
+            "comm": comm,
+            "exe_path": exe_path,
+            "ppid": ppid,
+        }
+
+    runtime_memo = {}
+    for pid, info in proc_table.items():
+        if not info["parts"]:
+            continue
+        is_rt = _has_runtime_ancestor(pid, proc_table, runtime_memo)
+        hit = detect_game_from_process(
+            pid,
+            info["parts"],
+            comm=info["comm"],
+            exe_path=info["exe_path"],
+            custom_games=custom,
+            is_wine_runtime=is_rt,
+        )
         if hit:
             found.append(hit)
+    return found, ppid_map, starttimes
+
+
+def scan_games(proc_root: Path = Path("/proc"), games_list: Path = GAMES_LIST):
+    """Scan /proc for active Steam, Wine/Proton .exe, or custom games."""
+    found, _, _ = scan_games_detailed(proc_root=proc_root, games_list=games_list)
     return found
 
 
-def kill_tree(root_pid, sig):
+def allow_process_tree(
+    target_pid: int,
+    detected_games: list,
+    ppid_map: dict,
+    starttimes: dict,
+    allowed_keys: set,
+    allowed_pids: set,
+) -> None:
+    """Allow target_pid's game tree (including SteamLaunch parent and Wine/Proton child processes)."""
+    detected_by_pid = {pid: key for pid, key, _ in detected_games}
+    if target_pid in detected_by_pid:
+        allowed_keys.add(detected_by_pid[target_pid])
+
+    # Walk up to the highest ancestor that is itself a detected game (stops before 'steam' or 'systemd')
+    root_pid = target_pid
+    cur = target_pid
+    visited = set()
+    while cur in ppid_map and cur not in visited:
+        visited.add(cur)
+        parent = ppid_map[cur]
+        if parent <= 1 or parent == cur:
+            break
+        if parent in detected_by_pid:
+            root_pid = parent
+        cur = parent
+
     children = {}
-    for entry in os.listdir("/proc"):
+    for pid, ppid in ppid_map.items():
+        children.setdefault(ppid, []).append(pid)
+
+    stack = [root_pid]
+    seen_sub = set()
+    while stack:
+        p = stack.pop()
+        if p in seen_sub:
+            continue
+        seen_sub.add(p)
+        allowed_pids.add((p, starttimes.get(p, "")))
+        if p in detected_by_pid:
+            allowed_keys.add(detected_by_pid[p])
+        stack.extend(children.get(p, ()))
+
+
+def _is_pid_allowed(pid: int, ppid_map: dict, starttimes: dict, allowed_pids: set) -> bool:
+    cur = pid
+    visited = set()
+    while cur not in visited:
+        visited.add(cur)
+        if (cur, starttimes.get(cur, "")) in allowed_pids:
+            return True
+        parent = ppid_map.get(cur)
+        if parent is None or parent <= 1 or parent == cur:
+            break
+        cur = parent
+    return False
+
+
+def kill_tree(root_pid, sig, proc_root: Path = Path("/proc")):
+    children = {}
+    for entry in os.listdir(proc_root):
         if not entry.isdigit():
             continue
         try:
-            stat = Path(f"/proc/{entry}/stat").read_text(errors="ignore")
-            ppid = int(stat[stat.rfind(")") + 2 :].split()[1])
-            children.setdefault(ppid, []).append(int(entry))
+            stat = (proc_root / entry / "stat").read_text(errors="ignore")
+            ppid, _ = _parse_proc_stat(stat)
+            if ppid is not None:
+                children.setdefault(ppid, []).append(int(entry))
         except Exception:
             continue
     order = []
@@ -196,6 +399,47 @@ def kill_tree(root_pid, sig):
             pass
 
 
+def terminate_game_targets(
+    target_key: str,
+    unhandled: list,
+    starttimes: dict,
+    on_battery_fn=on_battery,
+    proc_root: Path = Path("/proc"),
+    kill_fn=kill_tree,
+    sleep_fn=time.sleep,
+) -> bool:
+    """Re-verify battery state and PID start times before terminating target processes."""
+    if not on_battery_fn():
+        return False
+
+    targets = [gpid for gpid, gk, _ in unhandled if gk == target_key]
+    verified = []
+    for gpid in targets:
+        expected_st = starttimes.get(gpid, "")
+        if expected_st:
+            current_st = _get_proc_starttime(gpid, proc_root=proc_root)
+            if current_st != expected_st:
+                continue
+        verified.append(gpid)
+
+    if not verified:
+        return False
+
+    for gpid in verified:
+        kill_fn(gpid, signal.SIGTERM)
+
+    sleep_fn(2)
+    if not on_battery_fn():
+        return False
+
+    for gpid in verified:
+        expected_st = starttimes.get(gpid, "")
+        if expected_st and _get_proc_starttime(gpid, proc_root=proc_root) != expected_st:
+            continue
+        kill_fn(gpid, signal.SIGKILL)
+    return True
+
+
 def find_xauthority(runtime_dir, uname):
     for candidate in (
         runtime_dir / "Xauthority",
@@ -211,19 +455,19 @@ def find_xauthority(runtime_dir, uname):
     return ""
 
 
-def prompt_user(game_name):
+def prompt_user(game_name, run_user_dir: Path = Path("/run/user")):
+    """Prompt the desktop user. Only an explicit 'Close Game' click returns False."""
     msg = (
         f"AC Charger is UNPLUGGED! ({game_name})\n\n"
         "Plug in your adapter first to protect your battery.\n\n"
         "Do you want to play on battery anyway?"
     )
-    run_user = Path("/run/user")
-    if not run_user.is_dir():
+    if not run_user_dir.is_dir():
         return True
     zenity_bin = shutil.which("zenity")
     kdialog_bin = shutil.which("kdialog")
     notify_bin = shutil.which("notify-send")
-    for d in sorted(run_user.iterdir()):
+    for d in sorted(run_user_dir.iterdir()):
         if not d.name.isdigit() or int(d.name) < 1000:
             continue
         try:
@@ -246,27 +490,27 @@ def prompt_user(game_name):
         if zenity_bin:
             cmd = [
                 "runuser", "-u", uname, "--", "env", *env_args,
-                zenity_bin, "--question", "--modal",
+                zenity_bin, "--warning", "--modal",
                 "--title=BattGuard: Gaming on Battery",
                 f"--text={msg}",
                 "--ok-label=Play on Battery Anyway",
-                "--cancel-label=Close Game (Plug In)",
-                "--default-cancel",
+                "--extra-button=Close Game (Plug In)",
             ]
-            rc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
-            if rc in (0, 1, 5):
-                return rc == 0
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            if (res.stdout or "").strip() == "Close Game (Plug In)":
+                return False
+            return True
         if kdialog_bin:
             cmd = [
                 "runuser", "-u", uname, "--", "env", *env_args,
                 kdialog_bin, "--title", "BattGuard: Gaming on Battery",
-                "--warningyesno", msg,
+                "--warningyesnocancel", msg,
                 "--yes-label", "Play on Battery Anyway",
                 "--no-label", "Close Game (Plug In)",
+                "--cancel-label", "Keep Playing",
             ]
             rc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
-            if rc in (0, 1):
-                return rc == 0
+            return rc != 1
         if notify_bin:
             cmd = [
                 "runuser", "-u", uname, "--", "env", *env_args,
@@ -280,22 +524,21 @@ def prompt_user(game_name):
 
 
 def main():
-    allowed = set()
-    ALLOW_FILE.write_text("")
+    allowed_keys = set()
+    allowed_pids = set()
     while on_battery():
-        unhandled = [(pid, k, n) for pid, k, n in scan_games() if k not in allowed]
+        detected, ppid_map, starttimes = scan_games_detailed()
+        unhandled = [
+            (pid, k, n)
+            for pid, k, n in detected
+            if k not in allowed_keys and not _is_pid_allowed(pid, ppid_map, starttimes, allowed_pids)
+        ]
         if unhandled:
             pid, key, name = unhandled[0]
             if prompt_user(name):
-                allowed.add(key)
-                ALLOW_FILE.write_text("\n".join(sorted(allowed)))
+                allow_process_tree(pid, detected, ppid_map, starttimes, allowed_keys, allowed_pids)
             else:
-                targets = [gpid for gpid, gk, _ in unhandled if gk == key]
-                for gpid in targets:
-                    kill_tree(gpid, signal.SIGTERM)
-                time.sleep(2)
-                for gpid in targets:
-                    kill_tree(gpid, signal.SIGKILL)
+                terminate_game_targets(key, unhandled, starttimes)
         time.sleep(POLL_INTERVAL_SECONDS)
 
 

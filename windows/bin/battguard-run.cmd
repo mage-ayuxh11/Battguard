@@ -1,5 +1,5 @@
 @echo off
-setlocal EnableDelayedExpansion
+setlocal
 if "%~1"=="" (
     echo Usage: battguard-run [--force] ^<command^>
     exit /b 1
@@ -10,14 +10,14 @@ if /i "%~1"=="--force" (
         echo Usage: battguard-run [--force] ^<command^>
         exit /b 1
     )
-    set "ARGS="
+    set "BG_ARGS="
     :loop
     if "%~1"=="" goto :run_forced
-    set "ARGS=!ARGS! %1"
+    set BG_ARGS=%BG_ARGS% %1
     shift
     goto :loop
     :run_forced
-    !ARGS!
+    %BG_ARGS%
     exit /b %ERRORLEVEL%
 )
 powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "%ProgramData%\BattGuard\check-ac.ps1"

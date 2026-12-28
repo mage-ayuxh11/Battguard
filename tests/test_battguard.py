@@ -2,9 +2,11 @@ import datetime as dt
 import importlib.machinery
 import importlib.util
 import re
+import signal
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -28,6 +30,28 @@ def write_ps_node(ps_root: Path, name: str, files: dict) -> Path:
     for key, val in files.items():
         (node / key).write_text(str(val), encoding="utf-8")
     return node
+
+
+def write_proc_entry(
+    proc_root: Path,
+    pid: int,
+    cmdline_parts: list,
+    comm: str,
+    ppid: int = 1,
+    starttime: str = "1000",
+    exe_target: Path = None,
+) -> Path:
+    pdir = proc_root / str(pid)
+    pdir.mkdir(parents=True, exist_ok=True)
+    raw = b"\x00".join(p.encode("utf-8") for p in cmdline_parts) + b"\x00"
+    (pdir / "cmdline").write_bytes(raw)
+    (pdir / "comm").write_text(comm, encoding="utf-8")
+    # /proc/<pid>/stat: pid (comm) state ppid pgrp ... field22(starttime at index 19 after ') ')
+    rest = ["S", str(ppid)] + ["0"] * 17 + [starttime]
+    (pdir / "stat").write_text(f"{pid} ({comm}) " + " ".join(rest), encoding="utf-8")
+    if exe_target is not None:
+        (pdir / "exe").symlink_to(exe_target)
+    return pdir
 
 
 class TestPowerSupplyFixtures(unittest.TestCase):
@@ -62,11 +86,9 @@ class TestPowerSupplyFixtures(unittest.TestCase):
                 "BAT1",
                 {"type": "Battery", "status": "Discharging", "capacity": "45"},
             )
-            # Without AC node, BAT1 Discharging still means on battery
             self.assertEqual(report.find_battery(ps_root), bat0)
             self.assertTrue(watch.on_battery(ps_root))
 
-            # With AC Mains online=1 -> plugged in; online=0 -> on battery
             write_ps_node(ps_root, "AC", {"type": "Mains", "online": "1"})
             self.assertFalse(watch.on_battery(ps_root))
             self.assertTrue(report.is_ac_online(bat0, ps_root))
@@ -120,6 +142,23 @@ class TestWatcherDetection(unittest.TestCase):
         eq_parts = ["wine", "--exe=/home/u/Games/SilverPalace-Win64-Shipping.exe -dx12"]
         self.assertEqual(watch.extract_game_exe(eq_parts), "SilverPalace-Win64-Shipping.exe")
 
+    def test_non_wine_processes_with_exe_args_not_detected(self):
+        self.assertIsNone(watch.extract_game_exe(["grep", "game.exe", "notes.txt"]))
+        self.assertIsNone(watch.extract_game_exe(["/usr/bin/vim", "SilverPalace-Win64-Shipping.exe"]))
+        self.assertIsNone(watch.extract_game_exe(["cat", "C:\\Games\\eldenring.exe"]))
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            proc_root = root / "proc"
+            games_list = root / "games.list"
+            games_list.write_text("cs2\n", encoding="utf-8")
+
+            write_proc_entry(proc_root, 10, ["/bin/bash"], "bash", ppid=1)
+            write_proc_entry(proc_root, 11, ["grep", "game.exe", "notes.txt"], "grep", ppid=10)
+            write_proc_entry(proc_root, 12, ["nvim", "SilverPalace-Win64-Shipping.exe"], "nvim", ppid=10)
+
+            self.assertEqual(watch.scan_games(proc_root=proc_root, games_list=games_list), [])
+
     def test_ignored_launchers_excluded(self):
         ignored = [
             "nadare.exe",
@@ -134,7 +173,7 @@ class TestWatcherDetection(unittest.TestCase):
             "unitycrashhandler64.exe",
         ]
         for exe in ignored:
-            self.assertIsNone(watch.extract_game_exe([f"C:\\Launcher\\{exe} --silent"]), exe)
+            self.assertIsNone(watch.extract_game_exe(["wine", f"C:\\Launcher\\{exe} --silent"]), exe)
 
     def test_proc_exe_and_steam_detection(self):
         steam_hit = watch.detect_game_from_process(
@@ -144,7 +183,6 @@ class TestWatcherDetection(unittest.TestCase):
         self.assertEqual(steam_hit, (42, "steam:AppId=730", "Steam Game (AppId=730)"))
 
         custom = {"prismlauncher", "mgba-qt"}
-        # Truncated /proc/<pid>/comm (15 chars) rescued by /proc/<pid>/exe
         hit = watch.detect_game_from_process(
             77,
             ["/usr/bin/prismlauncher", "--launch", "Vanilla"],
@@ -154,39 +192,172 @@ class TestWatcherDetection(unittest.TestCase):
         )
         self.assertEqual(hit, (77, "bin:prismlauncher", "prismlauncher"))
 
-    def test_scan_games_mock_proc_tree(self):
+    def test_scan_games_mock_proc_tree_with_wine_ancestor(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             proc_root = root / "proc"
             games_list = root / "games.list"
             games_list.write_text("prismlauncher\n# comment\n", encoding="utf-8")
 
-            # PID 101: Silver Palace via Nadare combined token
-            p101 = proc_root / "101"
-            p101.mkdir(parents=True)
-            (p101 / "cmdline").write_bytes(
-                b"wine64\x00Z:\\Games\\Silver Palace\\SilverPalace-Win64-Shipping.exe -dx12\x00"
+            # PID 100: Nadare / wineserver parent
+            write_proc_entry(proc_root, 100, ["/opt/nadare/wineserver"], "wineserver", ppid=1)
+            # PID 101: Child process whose argv[0] is Windows path without 'wine' token
+            write_proc_entry(
+                proc_root,
+                101,
+                ["Z:\\Games\\Silver Palace\\SilverPalace-Win64-Shipping.exe -dx12"],
+                "SilverPalace-Wi",
+                ppid=100,
             )
-            (p101 / "comm").write_text("wine64-preloader", encoding="utf-8")
-
             # PID 102: Ignored launcher helper
-            p102 = proc_root / "102"
-            p102.mkdir(parents=True)
-            (p102 / "cmdline").write_bytes(b"Z:\\Nadare\\nadare.exe --check-update\x00")
-            (p102 / "comm").write_text("nadare.exe", encoding="utf-8")
-
+            write_proc_entry(proc_root, 102, ["wine", "Z:\\Nadare\\nadare.exe --check-update"], "nadare.exe", ppid=100)
             # PID 103: Custom game matched via /proc/103/exe symlink
-            p103 = proc_root / "103"
-            p103.mkdir(parents=True)
             bin_target = root / "prismlauncher"
             bin_target.write_text("", encoding="utf-8")
-            (p103 / "cmdline").write_bytes(b"/opt/prism/prismlauncher\x00")
-            (p103 / "comm").write_text("truncated-comm", encoding="utf-8")
-            (p103 / "exe").symlink_to(bin_target)
+            write_proc_entry(
+                proc_root,
+                103,
+                ["/opt/prism/prismlauncher"],
+                "truncated-comm",
+                ppid=1,
+                exe_target=bin_target,
+            )
 
             found = watch.scan_games(proc_root=proc_root, games_list=games_list)
             keys = {item[1] for item in found}
             self.assertEqual(keys, {"exe:silverpalace-win64-shipping.exe", "bin:prismlauncher"})
+
+    def test_steam_parent_and_child_exe_deduplication(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            proc_root = root / "proc"
+            games_list = root / "games.list"
+            games_list.write_text("", encoding="utf-8")
+
+            # Steam main process (not a game)
+            write_proc_entry(proc_root, 100, ["/usr/bin/steam"], "steam", ppid=1, starttime="10")
+            # Game 1 tree: SteamLaunch (200) -> proton (201) -> Game.exe (202)
+            write_proc_entry(
+                proc_root,
+                200,
+                ["/usr/bin/reaper", "SteamLaunch", "AppId=730", "--", "proton", "run"],
+                "reaper",
+                ppid=100,
+                starttime="20",
+            )
+            write_proc_entry(proc_root, 201, ["/usr/bin/proton", "waitforexitandrun"], "proton", ppid=200, starttime="21")
+            write_proc_entry(
+                proc_root,
+                202,
+                ["wine64", "Z:\\Games\\Game\\SilverPalace-Win64-Shipping.exe -dx12"],
+                "SilverPalace",
+                ppid=201,
+                starttime="22",
+            )
+            # Game 2 tree: separate Steam game under steam (100)
+            write_proc_entry(
+                proc_root,
+                300,
+                ["/usr/bin/reaper", "SteamLaunch", "AppId=570", "--", "dota2"],
+                "reaper",
+                ppid=100,
+                starttime="30",
+            )
+
+            detected, ppid_map, starttimes = watch.scan_games_detailed(proc_root=proc_root, games_list=games_list)
+            allowed_keys = set()
+            allowed_pids = set()
+
+            # Allow Game 1 parent -> must also allow child exe:silverpalace-win64-shipping.exe, but NOT AppId=570
+            watch.allow_process_tree(200, detected, ppid_map, starttimes, allowed_keys, allowed_pids)
+            unhandled = [
+                (pid, k, n)
+                for pid, k, n in detected
+                if k not in allowed_keys and not watch._is_pid_allowed(pid, ppid_map, starttimes, allowed_pids)
+            ]
+            self.assertEqual([k for _, k, _ in unhandled], ["steam:AppId=570"])
+
+            # Also verify child-first allow deduplicates parent SteamLaunch
+            allowed_keys2 = set()
+            allowed_pids2 = set()
+            watch.allow_process_tree(202, detected, ppid_map, starttimes, allowed_keys2, allowed_pids2)
+            unhandled2 = [
+                (pid, k, n)
+                for pid, k, n in detected
+                if k not in allowed_keys2 and not watch._is_pid_allowed(pid, ppid_map, starttimes, allowed_pids2)
+            ]
+            self.assertEqual([k for _, k, _ in unhandled2], ["steam:AppId=570"])
+
+    def test_prompt_user_safe_on_esc_close_and_timeout(self):
+        with tempfile.TemporaryDirectory() as td:
+            run_user = Path(td)
+            u1000 = run_user / "1000"
+            u1000.mkdir()
+            (u1000 / "wayland-0").write_text("", encoding="utf-8")
+
+            with mock.patch.object(watch.subprocess, "check_output", return_value="tester\n"):
+                # Zenity: Esc/close (rc=1, empty stdout) and timeout (rc=5) must NOT kill (return True)
+                with mock.patch.object(watch.shutil, "which", side_effect=lambda b: "/usr/bin/zenity" if b == "zenity" else None):
+                    for rc, out in [(0, ""), (1, ""), (5, ""), (255, "")]:
+                        with mock.patch.object(
+                            watch.subprocess,
+                            "run",
+                            return_value=SimpleNamespace(returncode=rc, stdout=out),
+                        ):
+                            self.assertTrue(watch.prompt_user("SilverPalace", run_user_dir=run_user))
+
+                    # Explicit Close Game button click returns False
+                    with mock.patch.object(
+                        watch.subprocess,
+                        "run",
+                        return_value=SimpleNamespace(returncode=1, stdout="Close Game (Plug In)\n"),
+                    ):
+                        self.assertFalse(watch.prompt_user("SilverPalace", run_user_dir=run_user))
+
+                # KDialog: Yes (0), Cancel/Esc/close (2), unexpected (124) must NOT kill; No (1) kills
+                with mock.patch.object(watch.shutil, "which", side_effect=lambda b: "/usr/bin/kdialog" if b == "kdialog" else None):
+                    for rc in (0, 2, 124):
+                        with mock.patch.object(watch.subprocess, "run", return_value=SimpleNamespace(returncode=rc)):
+                            self.assertTrue(watch.prompt_user("SilverPalace", run_user_dir=run_user))
+
+                    with mock.patch.object(watch.subprocess, "run", return_value=SimpleNamespace(returncode=1)):
+                        self.assertFalse(watch.prompt_user("SilverPalace", run_user_dir=run_user))
+
+    def test_terminate_game_targets_aborts_on_ac_and_pid_reuse(self):
+        with tempfile.TemporaryDirectory() as td:
+            proc_root = Path(td)
+            write_proc_entry(proc_root, 500, ["wine", "Game.exe"], "Game", ppid=1, starttime="111")
+            write_proc_entry(proc_root, 501, ["bash"], "bash", ppid=1, starttime="999")  # PID reused
+
+            unhandled = [(500, "exe:game.exe", "Game.exe"), (501, "exe:game.exe", "Game.exe")]
+            starttimes = {500: "111", 501: "222"}
+
+            killed = []
+            # If AC plugged back in before kill -> abort
+            res_ac = watch.terminate_game_targets(
+                "exe:game.exe",
+                unhandled,
+                starttimes,
+                on_battery_fn=lambda: False,
+                proc_root=proc_root,
+                kill_fn=lambda p, s: killed.append((p, s)),
+                sleep_fn=lambda _: None,
+            )
+            self.assertFalse(res_ac)
+            self.assertEqual(killed, [])
+
+            # On battery -> only PID 500 with matching starttime is killed; PID 501 (reused) is skipped
+            res_batt = watch.terminate_game_targets(
+                "exe:game.exe",
+                unhandled,
+                starttimes,
+                on_battery_fn=lambda: True,
+                proc_root=proc_root,
+                kill_fn=lambda p, s: killed.append((p, s)),
+                sleep_fn=lambda _: None,
+            )
+            self.assertTrue(res_batt)
+            self.assertEqual(killed, [(500, signal.SIGTERM), (500, signal.SIGKILL)])
 
 
 class TestReportLogicAndResilience(unittest.TestCase):
@@ -220,9 +391,7 @@ class TestReportLogicAndResilience(unittest.TestCase):
             sys_csv = root / "sys.csv"
             usr_csv = root / "usr.csv"
 
-            # Corrupt UTF-8 bytes in sys_csv must be skipped safely
             sys_csv.write_bytes(b"\xff\xfe\x00invalid-utf8\n")
-            # Mixed valid and malformed rows in usr_csv
             usr_csv.write_text(
                 "timestamp,event,status,ac_online,capacity_pct,energy_full_mwh,energy_design_mwh,health_pct,cycle_count,power_mw,voltage_mv\n"
                 "not-a-timestamp,daily,Full,1,100,50000,60000,83.3,10,0,12000\n"
